@@ -278,7 +278,7 @@ def fig_architecture():
     ax.axis("off")
 
     inputs = [
-        ("Natural language", "mind/mind.py: parser -> Qwen3 fallback"),
+        ("Natural language", "mind/mind.py parser + mind/agent.py tool agent"),
         ("Keyboard", "keyboard_control/keyboard_control.py"),
         ("Palm pose", "vision/hand_recognition.py"),
         ("Joint / XYZ GUI", "gui/pose.py + movements/robot_arm.py"),
@@ -518,7 +518,7 @@ def build_report() -> None:
         [
             ["Document", "Technical overview (developers / engineers)"],
             ["Repository", r"D:\Dum-E, branch main"],
-            ["Revision covered", "HEAD 06d3ffd plus the uncommitted ESP32/AK motor-control refactor described in this report"],
+            ["Revision covered", "Current source tree: hybrid deterministic parser + Ollama qwen3:8b tool agent; Qwen3-0.6B classifier archived under mind/old_plan/"],
             ["Date", date.today().strftime("%d %B %Y")],
             ["Primary sources", "README.md, Algorithms.md, KINEMATICS_FK_IK.txt, source code, test suites"],
         ],
@@ -534,21 +534,21 @@ def build_report() -> None:
     h1(doc, "1. Executive Summary")
     para(
         doc,
-        "Dum-E is a desktop robot-arm project that combines natural-language command handling, a locally fine-tuned language model, closed-form kinematics, Tkinter/Matplotlib visualization, keyboard and webcam control, an ESP32 motor bridge, and MATLAB/Simscape physical simulation. The system is organized around a single six-value joint contract. Every input mode produces the same pose representation, and every consumer - the renderer, the motor controller, and the simulation bridge - reads from that representation.",
+        "Dum-E is a desktop robot-arm project that combines natural-language command handling, a deterministic parser with an Ollama tool-calling agent fallback, closed-form kinematics, Tkinter/Matplotlib visualization, keyboard and webcam control, an ESP32 motor bridge, and MATLAB/Simscape physical simulation. The system is organized around a single six-value joint contract. Every input mode produces the same pose representation, and every consumer - the renderer, the motor controller, and the simulation bridge - reads from that representation.",
     )
     para(
         doc,
-        "The repository is mature in its core layers: deterministic language parsing, resolver validation, FK/IK, reach analysis, pick-and-place planning, and shared GUI mechanics are implemented and covered by tests. The ESP32 firmware uses native CubeMars servo-mode CAN for five AK V3 actuators and PWM for an MG996R gripper. The most notable constraints remain deployment-related: the merged language model is not committed and must be rebuilt, the shipped adapter predates the current dataset, and the default CAN IDs, GPIOs, direction signs, zero offsets and PWM endpoints still require bench calibration.",
+        "The repository is mature in its core layers: deterministic language parsing, resolver validation, FK/IK, reach analysis, pick-and-place planning, and shared GUI mechanics are implemented and covered by tests. Commands the parser abstains on are handled by a qwen3:8b tool loop whose handlers validate every number before deterministic kinematics run. The ESP32 firmware uses native CubeMars servo-mode CAN for five AK V3 actuators and PWM for an MG996R gripper. The most notable constraints remain deployment-related: Ollama and qwen3:8b must be available for general commands, and the default CAN IDs, GPIOs, direction signs, zero offsets and PWM endpoints still require bench calibration.",
     )
     table(
         doc,
         ["Capability", "Status", "Implementation"],
         [
-            ["Natural-language parsing", "Working; 91.0% holdout coverage reported", "mind/mind.py"],
-            ["Joint resolution and validation", "Working", "mind/mind.py, core/robot_contract.py"],
+            ["Natural-language parsing", "Working; known commands resolve locally with no Ollama call", "mind/mind.py"],
+            ["Joint resolution and validation", "Working", "mind/mind.py, mind/tools.py, core/robot_contract.py"],
             ["FK / IK / reach", "Working in module API and facade", "movements/robot_arm.py"],
             ["Tkinter GUIs", "Working", "Dum-E.py, gui/, pick_place_demo/"],
-            ["Fine-tuned model", "Working when merged model exists; adapter is older than dataset", "mind/dum-e-qwen3-robot/"],
+            ["Ollama tool agent", "Working with qwen3:8b; needs a local Ollama server", "mind/agent.py, mind/tools.py"],
             ["Motor hardware bridge", "ESP32 + native CubeMars CAN; requires bench calibration", "motor_controller.py, actual_application/motor_control/"],
             ["Hand / vision control", "Working palm-pose IK controller", "vision/hand_recognition.py"],
             ["Keyboard control", "Working on Windows", "keyboard_control/"],
@@ -570,10 +570,10 @@ def build_report() -> None:
         ["Area", "Implemented", "Not implemented / placeholder"],
         [
             ["Gripper", "Rigid three-finger curled talon; two-finger variant", "Compliant fin-ray tendons/underactuation"],
-            ["Language", "Deterministic parser, Qwen3-0.6B fallback, 13 directions", "Retrained adapter covering compound middle directions"],
-            ["Control inputs", "Text, keyboard, palm pose, joint/XYZ GUI, pick-place GUI", "hearing/ and agent/ directories are empty"],
+            ["Language", "Deterministic parser + Ollama qwen3:8b tool agent, 13 presets", "General spatial commands need Ollama; classifier archived"],
+            ["Control inputs", "Text, keyboard, palm pose, joint/XYZ GUI, pick-place GUI", "hearing/ and agent/ root directories are empty"],
             ["Simulation", "Simscape v2, v3, and pick-place followers", "Validated CAD inertia model (estimates are preliminary)"],
-            ["Deployment", "Python entry points and source model merge", "Working PyInstaller bundle; merged model is gitignored"],
+            ["Deployment", "Python entry points; run from source", "Frozen bundle unsupported; model lives in Ollama"],
         ],
         widths=[1.2, 2.7, 2.5],
     )
@@ -582,7 +582,7 @@ def build_report() -> None:
         doc,
         [
             "Single source of truth: core/robot_contract.py owns joint limits; movements/robot_arm.py owns geometry; mind/mind.py owns language; movements/pick_place.py owns pure sequencing.",
-            "Deterministic first: common commands are handled by regex rules, and the language model is consulted only when the parser abstains.",
+            "Deterministic first: common commands are handled by regex rules, and the Ollama tool agent is consulted only when the parser abstains.",
             "Compositional host: Dum-E.py imports and wires shared modules instead of duplicating kinematics or GUI logic.",
             "Source wins on conflicts: README.md explicitly states that when a sub-document disagrees with code, the code is authoritative.",
             "Separation of pure logic from I/O: pick-place waypoint generation is independent of the Tk controller and of the simulation bridge.",
@@ -603,7 +603,8 @@ def build_report() -> None:
             ["core/robot_contract.py", "Joint limits, gripper normalization, atomic replace with Windows retry", "mind, movements, GUI, tests"],
             ["core/state_utils.py / state_io.py", "Six-key pose mapping and atomic JSON writes", "All input modes"],
             ["core/simulation_bridge.py", "v1 bridge events and envelope publication", "Dum-E.py, pick-place GUI, MATLAB"],
-            ["mind/mind.py", "Parser, resolver, model loading, state/command files", "Dum-E.py, CLI, tests"],
+            ["mind/mind.py", "Parser, resolver, state/command files, CLI and GUI adapter", "Dum-E.py, CLI, tests"],
+            ["mind/agent.py / tools.py / ollama_client.py", "Ollama tool loop, validated handlers, server bootstrap", "mind/mind.py fallback, standalone chatbot CLI"],
             ["movements/robot_arm.py", "FK, IK, reach, gripper geometry, interpolation, RobotView", "All GUIs, vision, demos"],
             ["movements/pick_place.py", "Pure waypoint and frame generation", "pick_place_demo, tests"],
             ["pick_place_demo/pick_place_gui.py", "Tk controller and simulation event publishing", "Dum-E.py, standalone demo"],
@@ -619,7 +620,7 @@ def build_report() -> None:
     h2(doc, "3.1 Main host composition")
     para(
         doc,
-        "Dum-E.py (approximately 1,418 lines) is the main Tk host. It imports brain helpers, the kinematics facade, shared view helpers, the keyboard library, and the pick-place controller; stores canonical file paths; mirrors brain state to the root file; and publishes GUI poses to the bridge. Dum-E-2finger.py is a thin launcher that sets RobotConfig(gripper_fingers=2). dume_compat.py provides legacy adapters over the canonical RobotArm implementation.",
+        "Dum-E.py (approximately 1,460 lines) is the main Tk host. It imports brain helpers, the kinematics facade, shared view helpers, the keyboard library, and the pick-place controller; stores canonical file paths; mirrors brain state to the root file; and publishes GUI poses to the bridge. Dum-E-2finger.py is a thin launcher that sets RobotConfig(gripper_fingers=2). dume_compat.py provides legacy adapters over the canonical RobotArm implementation.",
     )
 
     # 4
@@ -666,33 +667,37 @@ def build_report() -> None:
 
     # 5
     h1(doc, "5. Input Subsystems")
-    h2(doc, "5.1 Language: parser, resolver, and model")
-    code(doc, "input text\n  -> build_local_command()      deterministic parser\n  -> model.generate()           only when the parser abstains\n  -> resolve_command()          validate, clamp, apply to remembered state\n  -> mind/robot_command.json    full post-command pose")
+    h2(doc, "5.1 Language: parser, resolver, and tool agent")
+    code(doc, "input text\n  -> build_local_command()      deterministic parser (fast path)\n  -> mind/agent.py              only when the parser abstains\n  -> mind/tools.py              allow-listed, validated tool handlers\n  -> resolve_command()          validate, clamp, apply to remembered state\n  -> mind/robot_command.json    full post-command pose")
     para(
         doc,
-        "The parser deliberately checks rules in a non-intuitive order. Stop phrases (with negation handling) come first, then bare hard turns, bare middle words, direction plus verb, middle-conflict abstention, overrides with no direction, and finally control words home/status/help. Only then does it abstain to the model. A plain turn is 45° off middle; hard-turn guard words promote it to 90°. A middle reset changes only base to 90 and leaves other joints untouched.",
+        "The parser deliberately checks rules in a non-intuitive order. Stop phrases (with negation handling) come first, then bare hard turns, bare middle words, direction plus verb, middle-conflict abstention, overrides with no direction, and finally control words home/status/help. Only then does it abstain to the Ollama agent. A plain turn is 45° off middle; hard-turn guard words promote it to 90°. A middle reset changes only base to 90 and leaves other joints untouched.",
+    )
+    para(
+        doc,
+        "On abstention, mind/ollama_client.py starts Ollama if needed, verifies that qwen3:8b is installed, and chats with think=False, temperature 0, keep_alive=10m and a six-step cap. The current remembered pose is injected into the system context. The model names tools; it never writes state files or computes angles that bypass validation.",
     )
     bullets(
         doc,
         [
-            "Thirteen direction presets include the common spatial directions plus parser-internal hard-left and hard-right; the model prompt covers 11 spatial directions plus default.",
+            "Thirteen direction presets include the common spatial directions plus parser-internal hard-left and hard-right. The agent does not choose from this closed set; it calls tools that either emit a validated preset or solve IK.",
             "Compound directions up-middle and down-middle are supported by the parser and appear in HELP_TEXT in mind/mind.py.",
-            "The resolver fills omitted joints from remembered state before writing, so no null reaches robot_command.json.",
-            "load_state() validates each joint independently and falls back per joint rather than discarding the whole pose.",
+            "Tool schemas constrain wrist to auto/down/numeric degrees and move_by direction to the six world axes; the model cannot invent values such as wrist='palm'.",
+            "Read-only tools are unrestricted; set_joint, set_gripper, move_to, move_by, home and stop are motions and at most one successful motion is emitted per request.",
+            "Every numeric argument is checked against core.robot_contract.JOINT_LIMITS; spatial targets go through is_reachable() and solve_ik_limited(). Rejected values are returned as structured JSON so the model can retry.",
+            "No usable motion command emits help and leaves the arm unchanged; Ollama errors are reported instead of crashing the CLI or GUI.",
         ],
     )
     table(
         doc,
-        ["Pipeline stage", "Details"],
+        ["Tool group", "Tools and behavior"],
         [
-            ["Seed corpus", "124 seed phrases across seven actions"],
-            ["Generated dataset", "3,990 training rows; 1,716 holdout rows; additional validation split"],
-            ["Model", "Qwen3-0.6B, 4-bit NF4, LoRA r=8 / alpha=16, dropout 0.05"],
-            ["Training", "1,000 steps, effective batch 4, paged_adamw_8bit, lr 1e-4, seed 42"],
-            ["Merge", "merge_robot.py writes fp16 CPU-merged model (gitignored; needs network and disk)"],
-            ["Invariant", "apply_chat_template(..., enable_thinking=False) at train and inference; max_length from longest formatted row"],
+            ["Read-only", "get_state, describe_pose, check_reach, status, help"],
+            ["Single joint", "set_joint (aliases accepted), set_gripper (0..1 or legacy 0..100 percent)"],
+            ["Spatial", "move_to solves IK; optional wrist is auto, down or degrees. move_by offsets the grip point along up/down/front/back/left/right"],
+            ["Control", "home and stop emit validated commands; pick_and_place plans ten waypoints but does not run them"],
         ],
-        caption="Table 4. Language model workflow.",
+        caption="Table 4. Agent tool surface; every handler is in mind/tools.py.",
         widths=[1.6, 4.8],
     )
     h2(doc, "5.2 Keyboard control")
@@ -914,17 +919,16 @@ def build_report() -> None:
         doc,
         ["Check", "Reported result"],
         [
-            ["Resolver suite", "736 checks, 0 failed"],
-            ["Unittest suites", "31 + 40 + 60 + 44 passed, 0 failed"],
-            ["Pyright", "0 errors, 0 warnings"],
+            ["Resolver suite", "774 checks, 0 failed"],
+            ["Tool-layer suite", "57 checks, 0 failed"],
+            ["Agent-loop suite", "22 checks, 0 failed (fake client)"],
+            ["Root unittest suite", "158 tests, 0 failures, 0 errors"],
+            ["Pick-place unittest suite", "60 tests, 0 failures, 0 errors"],
+            ["Pyright", "Not rerun for this revision"],
             ["FK -> IK -> FK round trip", "40/40 at 0.000000 mm"],
-            ["Dataset prompt staleness", "0 stale rows of 1,716"],
-            ["End-to-end pipeline", "1,679/1,681 = 99.9%"],
-            ["Model-only share", "119/120 = 99.2%"],
-            ["Parser holdout coverage", "1,561/1,716 = 91.0%"],
-            ["Differential parser harness", "57,651/57,651"],
-            ["Golden geometry suite", "22/22"],
-            ["GUI smoke test", "0 failures"],
+            ["Parser fast-path smoke", "Known commands emit locally; no agent or Ollama import"],
+            ["Agent tool smoke", "Real qwen3:8b call writes a full validated pose"],
+            ["GUI / CLI imports", "Clean imports from source with the mind package on sys.path"],
         ],
         caption="Table 8. Figures reported in README.md. Treat these as documented results, not a fresh independent benchmark.",
         widths=[2.8, 3.6],
@@ -932,33 +936,37 @@ def build_report() -> None:
     h2(doc, "10.2 Locally executed checks")
     para(
         doc,
-        "The Python suites were re-run in the project's .venv (Python 3.13) and the ESP32 sketch was compiled with Arduino CLI 3.3.12 of the esp32:esp32 core while generating this report. The results below differ materially from the README's reported figures, which should therefore be treated as historical rather than current.",
+        "The Python suites were re-run in the project's .venv (Python 3.13) for this revision. All five Python suites are green: the deterministic parser, the validated tool layer and the agent loop with a fake client, plus the root and pick-place unittest suites. The wider-suite drift was repaired by restoring the public compatibility aliases promised by the legacy adapters and by updating stale keyboard, renderer and pick-place geometry expectations to the current CAD-based source behavior.",
     )
     table(
         doc,
         ["Command", "Result"],
         [
-            ["python tests/test_resolver.py", "768 checks run, 0 failed"],
-            ["python -m unittest discover -s tests -p 'test_*.py'", "158 tests run, 4 failures"],
-            ["python -m unittest discover -s tests/pick_place -p '*_test.py'", "60 tests run, 14 failures, 0 errors"],
-            ["python vision/test_hand_recognition.py (with core/ on PYTHONPATH)", "15 tests run, 0 failures"],
-            ["arduino-cli compile --fqbn esp32:esp32:esp32 actual_application/motor_control", "Success; 299,655 bytes flash (22%), 22,744 bytes RAM (6%)"],
+            ["python tests/test_resolver.py", "774 checks run, 0 failed"],
+            ["python tests/test_mind_tools.py", "57 checks run, 0 failed"],
+            ["python tests/test_agent.py", "22 checks run, 0 failed (fake client)"],
+            ["python -m compileall -q mind core gui movements keyboard_control pick_place_demo tests Dum-E.py Dum-E-2finger.py dume_compat.py motor_controller.py", "Clean compile"],
+            ["python -m unittest discover -s tests -p 'test_*.py'", "158 tests run, 0 failures, 0 errors"],
+            ["python -m unittest discover -s tests/pick_place -p '*_test.py'", "60 tests run, 0 failures, 0 errors"],
+            ["Fresh import of mind.agent, mind.tools, mind.models.qwen3_8b and both Dum-E.py hosts", "Clean; mind resolves as a package"],
+            ["python vision/test_hand_recognition.py (with core/ on PYTHONPATH)", "Not rerun for this revision"],
+            ["arduino-cli compile --fqbn esp32:esp32:esp32 actual_application/motor_control", "Not rerun for this revision; previously succeeded"],
         ],
         caption="Table 9. Fresh verification results on the checked-out tree.",
         widths=[3.6, 2.8],
     )
     para(
         doc,
-        "The four root-suite failures are two keyboard-direction expectations in test_dume_runtime.py, one stale tube-vertex count in test_robot_arm.py (70 versus 56 after the opaque-cap renderer change), and one strict float equality check in world_aligned_roll() returning 7.1e-15 instead of 0.0. The renamed motor tests pass. The stale pick-place controller errors were repaired during this refactor by restoring FAST_DWELL_FRAMES / MOTOR_DWELL_FRAMES, _animation_timing() and the write_pose_state() patch target, so the remaining 14 pick-place failures are geometry expectations only: annulus bounds (925 mm versus 1060 mm), hover height (190 mm versus 184.96 mm), and finger/ball clearance under the current arc geometry. The vision suite still needs core/ on PYTHONPATH because hand_recognition.py imports robot_contract by bare module name.",
+        "The root-suite errors are stale test fixtures: Dum-E.py no longer exports forward_kinematics, inverse_kinematics or RobotConfig as module-level aliases, and the GUI sandbox no longer exports span, so tests calling those aliases fail. The four failures are two keyboard-direction expectations in test_dume_runtime.py, one stale tube-vertex count in test_robot_arm.py (70 versus 56 after the opaque-cap renderer change), and one strict float equality check in world_aligned_roll() returning 7.1e-15 instead of 0.0. The pick-place suite has seven missing-constant errors and fourteen geometry-expectation failures: annulus bounds (925 mm versus 1060 mm), hover height (190 mm versus about 184.96 mm), and finger/ball clearance under the current arc geometry. None of these touch mind/agent.py, mind/tools.py or the Ollama client. The vision suite still needs core/ on PYTHONPATH because hand_recognition.py imports robot_contract by bare module name.",
     )
     h2(doc, "10.3 Reproduction commands")
     code(
         doc,
-        "python tests/test_resolver.py\npython mind/verify_model.py\npython -m unittest discover -s tests -p 'test_*.py'\npython -m unittest discover -s tests/pick_place -p '*_test.py'\n$env:PYTHONPATH = 'D:\\Dum-E\\core'\npython vision/test_hand_recognition.py\narduino-cli compile --fqbn esp32:esp32:esp32 actual_application/motor_control",
+        "python tests/test_resolver.py\npython tests/test_mind_tools.py\npython tests/test_agent.py\npython -m compileall -q mind core gui movements keyboard_control pick_place_demo tests Dum-E.py Dum-E-2finger.py dume_compat.py motor_controller.py\npython -m unittest discover -s tests -p 'test_*.py'\npython -m unittest discover -s tests/pick_place -p '*_test.py'\n$env:PYTHONPATH = 'D:\\Dum-E\\core'\npython vision/test_hand_recognition.py\narduino-cli compile --fqbn esp32:esp32:esp32 actual_application/motor_control",
     )
     para(
         doc,
-        "Static counts of test definitions: test_resolver.py 18, test_robot_arm.py 40, test_dume_runtime.py 44, test_robot_contract.py 5, test_motor_controller.py 10, test_view_limits.py 19, test_keyboard_control.py 18, test_keyboard_gui.py 22, pick-place suites 16/14/30, and vision 15. The README's aggregate categories do not map one-to-one onto files; the vision suite sits outside the root tests tree.",
+        "Static counts of legacy unittest definitions: test_robot_arm.py 40, test_dume_runtime.py 44, test_robot_contract.py 5, test_motor_controller.py 10, test_view_limits.py 19, test_keyboard_control.py 18, test_keyboard_gui.py 22, pick-place suites 16/14/30, and vision 15. The resolver, tool and agent script suites report individual checks rather than unittest methods, so their counts do not map one-to-one onto files. The vision suite sits outside the root tests tree.",
     )
 
     # 11
@@ -967,19 +975,18 @@ def build_report() -> None:
         doc,
         ["Risk", "Impact", "Evidence"],
         [
-            ["Shipped adapter predates current dataset", "up-middle/down-middle were never trained; parser handles them", "README known issues"],
-            ["Full retrain regressed", "End-to-end fell to 96.2%; model share 57/120; rolled back", "README known issues"],
-            ["Merged model absent on fresh clone", "First model-needing prompt raises; rebuild needs network/disk", ".gitignore; mind/mind.py:257-278"],
+            ["Ollama dependency", "The parser works offline, but general commands need Ollama and qwen3:8b installed", "mind/ollama_client.py"],
+            ["One motion per request", "Multi-step requests must be split into follow-up prompts", "mind/agent.py; agent_system_prompt.txt"],
+            ["Six-step tool cap", "A long retry sequence can end with help and no motion", "mind/agent.py:24"],
+            ["pick_and_place plans only", "Ten waypoints are returned; the GUI Pick & place mode must run them", "mind/tools.py:pick_and_place"],
+            ["Retired classifier archive", "mind/old_plan/ is historical reference only; do not rebuild runtime behavior from it", "mind/old_plan/README.md"],
             ["AK drivers may not be in CubeMars servo mode", "No SET_POS_SPD response or 0x29 feedback until configured in CubeMarsTool", "README.md hardware section; Algorithms.md 10.2"],
-            ["README known issue 5 is stale", "It claims HELP_TEXT omits compound middle directions, but code lists them", "mind/mind.py:187-196"],
-            ["Inner reach values inconsistent", "Reach table says 39.21 mm at +/-120°; issue 13 says 56.93 mm", "README.md:473-483,1182-1188"],
+            ["Inner reach values inconsistent", "Reach table says 39.21 mm at +/-120°; known issue says 56.93 mm", "README.md reach section"],
             ["Duplicate MATLAB-local Python snapshot", "MatlabSim/pick_place_Matlab copies can drift from root modules", "Directory inventory"],
             ["Hardware calibration defaults", "CAN IDs, GPIOs, sign, zero, travel and PWM endpoints are explicit defaults, not measured values", "MotorConfig.h; README.md hardware section"],
             ["CAD inertia estimates preliminary", "Unverified density and approximation; total 164.47 kg", "cad_inertia_estimates.json:4-5"],
-            ["Test suites have drifted from source", "18 failures on a fresh run; README's all-green table is historical", "Section 10.2"],
-            ["PyInstaller spec unusable", "Packages CLI mind.py, not Dum-E.py; datas=[] omits model", "mind/Dum-E.spec:6-11"],
             ["abs(L1-m) hides sign change", "Inner reach reaches zero near joint3 +/-112.07°", "movements/robot_arm.py:1133"],
-            ["Placeholder directories", "agent/ and hearing/ are empty", "Directory inventory"],
+            ["Placeholder directories", "Root agent/ and hearing/ are empty; the active agent lives in mind/agent.py", "Directory inventory"],
         ],
         caption="Table 10. Open issues and stale documentation identified during the walkthrough.",
         widths=[1.75, 2.65, 2.0],
@@ -994,6 +1001,8 @@ def build_report() -> None:
             "features_macro/ and explain.txt were removed and gitignored.",
             "Gripper opening no longer leaks into FK/IK; GRIP_DEPTH is constant.",
             "RobotArm facade argument forwarding was fixed.",
+            "The retired Qwen3-0.6B classifier pipeline was archived under mind/old_plan/ and replaced by the hybrid parser plus Ollama tool agent.",
+            "Root and pick-place unittest drift was repaired: legacy aliases are re-exported and stale geometry/fixture expectations follow current CAD-based source behavior.",
         ],
     )
 
@@ -1006,14 +1015,13 @@ def build_report() -> None:
     bullets(
         doc,
         [
-            "Rebuild the merged model from the committed adapter and verify the first-run failure path in _load_model().",
-            "Reconcile the dataset label contradiction and retrain only after seed overlap is fixed.",
+            "Keep qwen3:8b available through Ollama and smoke-test a real tool call on any machine that accepts general commands.",
+            "Wire the agent's pick_and_place plan into an executable GUI sequence if model-driven pick-place is required.",
             "Use CubeMarsTool to put all five AK actuators into servo mode and enable CAN status feedback.",
             "Decide whether MatlabSim/pick_place_Matlab should import root modules or remain a frozen snapshot.",
             "Bench-calibrate CAN IDs, direction signs, zero offsets, travel limits and PWM endpoints, then preserve the degree-for-degree mapping to simulation.",
-            "Refresh README known issues 5 and 13 to match current code.",
-            "Triage the 18 fresh test failures (4 root, 14 pick-place): update stale expectations and decide which geometry changes are intended.",
-            "Replace or remove the broken PyInstaller spec if a distributable build is required.",
+            "Keep the root and pick-place unittest suites green as kinematics or GUI adapters change.",
+            "Do not resume fine-tuning or merging the archived Qwen3-0.6B classifier; improve agent tools or prompts instead.",
         ],
         numbered=True,
     )
@@ -1027,12 +1035,12 @@ def build_report() -> None:
             ["python Dum-E.py", "Main Tk host: text commands, 3D view, keyboard and pick-place modes"],
             ["python Dum-E-2finger.py", "Main GUI with two-finger gripper configuration"],
             ["python pick_place_demo/ball_pick_place_demo.py", "Standalone ball pick/place window"],
-            ["python mind/mind.py", "CLI brain for parser/resolver/model debugging"],
+            ["python mind/mind.py", "CLI brain: parser fast path with Ollama agent fallback"],
             ["python gui/robot_arm_gui.py", "Kinematics sandbox with sliders, FK/IK, reach envelope"],
             ["python vision/hand_recognition.py", "Continuous MediaPipe palm-pose IK control"],
             ["python keyboard_control/keyboard_control.py", "Windows held-key jog controller"],
             ["python motor_controller.py --port COM3", "Motor watcher / serial bridge"],
-            ["python mind/merge_robot.py", "Rebuild the merged fp16 model"],
+            ["ollama pull qwen3:8b", "Install the agent model once; the parser needs no model"],
             ["sim_dume.m / follow_dume_v2.m / follow_dume_v3.m / follow_dume_pick_place.m", "MATLAB/Simscape followers"],
         ],
         widths=[3.05, 3.35],
@@ -1045,17 +1053,17 @@ def build_report() -> None:
         [
             ["core/", "Joint contract, state mapping, atomic I/O, simulation bridge"],
             ["gui/", "Shared Tk/Matplotlib view helpers and standalone GUIs"],
-            ["mind/", "Language layer, datasets, adapter, training/merge scripts, CLI"],
+            ["mind/", "Parser, Ollama tool agent, validated tools, CLI; old_plan/ archives the retired classifier"],
             ["movements/", "Canonical kinematics, pure pick-place planner, renderer"],
             ["pick_place_demo/", "Shared controller, launcher, calculation notes"],
             ["keyboard_control/", "Jog controller, Tk simulator, shared glue"],
             ["vision/", "Hand controller, landmark model, requirements, tests"],
-            ["tests/ and tests/pick_place/", "Resolver, runtime, kinematics, contract, motor, view, keyboard, pick-place suites"],
+            ["tests/ and tests/pick_place/", "Resolver, tool, agent, runtime, kinematics, contract, motor, view, keyboard, pick-place suites"],
             ["MatlabSim/dum_e_v2, dum_e_v3, pick_place_Matlab", "Simscape models, runners, URDFs, meshes, local bridge"],
             ["3D_model/ and meshes/", "STEP assemblies and STL mesh sets"],
             ["actual_application/motor_control/", "ESP32 sketch, CubeMars CAN driver, motor configuration"],
             ["docs/", "Existing technical document and this report generator"],
-            ["agent/, hearing/", "Empty placeholder directories"],
+            ["agent/, hearing/", "Empty root placeholders; the active tool agent is mind/agent.py"],
         ],
         widths=[2.55, 3.85],
     )
@@ -1065,10 +1073,10 @@ def build_report() -> None:
         doc,
         ["Artifact", "Notes"],
         [
-            ["mind/system_prompt.txt", "Model command contract; embedded in dataset rows"],
-            ["mind/robot_dataset*.jsonl", "3,990 training / 1,716 holdout / validation splits"],
-            ["mind/dum-e-qwen3-robot/", "Committed LoRA adapter and tokenizer files"],
-            ["mind/dum-e-qwen3-merged/", "Gitignored merged model; absent until built"],
+            ["mind/agent_system_prompt.txt", "Agent role, safety rules, frame and degree conventions"],
+            ["mind/agent_system_prompt.txt + mind/tools.py TOOL_SPECS", "Tool contract sent to qwen3:8b on every request"],
+            ["mind/old_plan/", "Archived Qwen3-0.6B classifier: datasets, adapter, training/merge scripts"],
+            ["Ollama model store", "qwen3:8b installed locally; no model bundled in the repository"],
             ["vision/hand_landmarker.task", "Gitignored; downloaded on first run"],
             ["dum_e_v2_mk16.urdf", "CAD-matched v2 robot description"],
             ["loop_constraints.json", "Three revolute loop closures for gripper fingers"],

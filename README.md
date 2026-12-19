@@ -1,14 +1,16 @@
 # DUM-E
 
-A 5-DOF robot arm with a 3-finger gripper, driven by natural-language commands and a
-locally-run fine-tuned language model. No GPU required — the base model is small enough
-to run on CPU, although `device_map="auto"` will use a GPU if one happens to be present.
+A 5-DOF robot arm with a 3-finger gripper, driven by natural-language commands. The
+brain is a **hybrid**: a deterministic parser handles known commands instantly, and an
+Ollama `qwen3:8b` **tool-using agent** handles everything else by calling validated
+tools that wrap the arm's real kinematics and state code.
 
-DUM-E parses plain English ("tilt the arm up", "turn all the way left", "open the
-gripper"), resolves it against a fixed joint vocabulary, and writes a resolved pose to
-`mind/robot_command.json` for whatever consumes it. A deterministic parser handles the
-common cases instantly; a fine-tuned [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B)
-handles the phrasing the parser does not recognise.
+DUM-E parses plain English ("tilt the arm up", "turn all the way left", "put the
+gripper at x=500, y=0, z=200"), resolves it, and writes a full pose to
+`mind/robot_command.json` for whatever consumes it. The model never invents angles:
+it emits tool arguments, and deterministic code validates joint limits, reachability
+and inverse kinematics before anything is written. No GPU is required for the parser;
+the agent runs on whatever hardware Ollama uses.
 
 ---
 
@@ -21,7 +23,7 @@ handles the phrasing the parser does not recognise.
 - [Direction and angle reference](#direction-and-angle-reference)
 - [Kinematics at a glance](#kinematics-at-a-glance)
 - [Mathematics](#mathematics)
-- [Training the model](#training-the-model)
+- [The tool agent](#the-tool-agent)
 - [File formats](#file-formats)
 - [Ball pick-and-place demo](#ball-pick-and-place-demo)
 - [Verification](#verification)
@@ -36,11 +38,11 @@ Read this section before assuming any of the above works on hardware.
 
 | | Status |
 |---|---|
-| Natural-language parsing | Working, 91.0% of the holdout set |
+| Natural-language parsing | Working; known commands resolve locally with no model call |
 | Joint resolution and validation | Working |
 | Forward / inverse kinematics | Working in both the module-level API and the `RobotArm` facade |
 | Tkinter GUIs | Working |
-| Fine-tuned model | Working, 99.9% end-to-end — **shipped weights predate the current dataset** |
+| Ollama tool agent | Working with `qwen3:8b`; requires Ollama running locally; slower than the parser |
 | **Hardware / motors** | ESP32 + native CubeMars CAN controls five AK V3 actuators; an MG996R handles the gripper. Bench calibration is required. |
 | **"Fin-ray" gripper** | **Kinematic only.** Three rigid *curled* fingers (a circular arc of fixed curvature — no joint along a finger). No tendons, no underactuation, no compliant elements. The opening swings the whole finger and is animated, but never changes the reach. |
 | Hand / gesture recognition | Working. `vision/hand_recognition.py` maps palm pose to continuous IK control and writes `robot_state.json`. The old `features_macro/hand_recognition.py` placeholder was removed. |
@@ -129,8 +131,19 @@ python -m venv .venv
 # Windows:   .venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
 
-pip install torch transformers matplotlib numpy
+pip install ollama matplotlib numpy
 ```
+
+Install [Ollama](https://ollama.com), start it (`ollama serve`), and pull the agent
+model once:
+
+```bash
+ollama pull qwen3:8b
+```
+
+The deterministic parser works without Ollama. General commands need the model; if
+Ollama or `qwen3:8b` is missing, the arm is left unchanged and the CLI/GUI reports the
+exact fix (`ollama serve` / `ollama pull qwen3:8b`).
 
 ### Entry points
 
@@ -146,8 +159,8 @@ pip install torch transformers matplotlib numpy
 | `python keyboard_control/keyboard_control.py` | Continuous keyboard jog control on Windows |
 | `python keyboard_control/keyboard_gui.py` | Tkinter keyboard simulator with the same 3D renderer as `movements` |
 
-`Dum-E.py`, `Dum-E-2finger.py` and `mind/mind.py` both need the model weights to answer anything the
-deterministic parser does not cover. `gui/robot_arm_gui.py` does not.
+`Dum-E.py`, `Dum-E-2finger.py` and `mind/mind.py` need Ollama with `qwen3:8b` to answer
+anything the deterministic parser does not cover. `gui/robot_arm_gui.py` does not.
 
 All Tkinter arm simulators (`Dum-E.py`, `gui/robot_arm_gui.py`,
 `keyboard_control/keyboard_gui.py`, and the standalone pick-place demo) share the origin-centred view and zoom helpers in
@@ -170,29 +183,23 @@ identical pick-place logic with two symmetric fingers. The standalone demo is a 
 launcher over the same `pick_place_demo/pick_place_gui.py` controller, so the two entry points cannot
 drift on map validation, roll choice, closure or state writes.
 
-### Model weights are not in the repository
+### No bundled model
 
-The adapter (10 MB) is committed. The merged model (1.19 GB) is **gitignored** — it is
-too large for GitHub, and rebuilding it from the adapter is deterministic. If you have
-just cloned:
+Nothing is fine-tuned or merged into the repository. The agent talks to a local Ollama
+server; the retired Qwen3-0.6B classifier pipeline (datasets, adapter, training,
+merging and verification scripts) is archived unchanged under `mind/old_plan/` for
+reference only. It is not imported at runtime.
 
-```bash
-python mind/merge_robot.py
-```
-
-`merge_robot.py` loads the base model from Hugging Face in fp16 on CPU, applies the
-adapter, and writes 2 GB shards, so **it needs a network connection and a few GB of disk**.
-`gui/robot_arm_gui.py` needs no model and works immediately.
-
-If the weights are missing, `Dum-E.py` and `mind/mind.py` do **not** degrade gracefully.
-`_load_model()` has no error handling, so the first prompt that needs the model raises an
-unhandled exception from `from_pretrained(..., local_files_only=True)` and the process
-exits. You will get a stack trace, not a message telling you to run `merge_robot.py`.
+Frozen PyInstaller builds are not supported: they cannot ship the Ollama model and the
+old spec only packaged the CLI. Run from source.
 
 ### Running the tests
 
 ```bash
 python tests/test_resolver.py
+python tests/test_mind_tools.py
+python tests/test_agent.py
+python -m unittest discover -s tests -p "test_*.py"
 ```
 
 ---
@@ -206,20 +213,28 @@ Three subsystems. They share one angle contract and are otherwise independent.
           |
    +------+------+
    |             |
-Dum-E.py     mind/mind.py          <- language layer
-(parser +    (same parser,
- Tkinter      same resolver,
- + 3D view)    no GUI)
+Dum-E.py     mind/mind.py          <- parser + CLI
+(Tkinter      (same parser,
+ + 3D view)    agent fallback)
    |             |
    +------+------+
+          |
+   +------+------+
+   |             |
+parser       mind/agent.py         <- Ollama qwen3:8b tool loop
+(local,        |
+ instant)      +-> mind/tools.py   <- allow-listed, validated handlers
+                  |
+                  +-> movements/robot_arm.py (FK / IK / reach)
+                  +-> core/robot_contract.py (joint limits)
           |
    joint angles and opening (base, joint1, joint2, joint3, gripper_roll, gripper)
           |
    mind/robot_command.json         <- the contract
-          |
-   movements/robot_arm.py          <- kinematics layer
-   (FK / IK / reach / gripper)
 ```
+
+The parser is the fast path. `mind/agent.py` is imported lazily only when the parser
+abstains, so known commands never contact Ollama.
 
 ### Which file owns what
 
@@ -231,15 +246,17 @@ Dum-E.py     mind/mind.py          <- language layer
 | `core/state_utils.py` | Shared conversion between persisted six-value robot state and `JointAngles`, used by the GUI, keyboard simulator and pick-place controller. |
 | `core/state_io.py` | Shared atomic JSON writer used by the state-file writers in the GUI, CLI, keyboard and vision controllers. |
 | `core/robot_contract.py` | Shared joint-limit contract imported by the GUI, CLI brain, and kinematics module. |
-| `mind/mind.py` | The language layer alone, as a CLI. Owns the parser, resolver, state files and local model loader reused by the GUI. |
-| `mind/system_prompt.txt` | The contract handed to the model. Defines actions and directions. |
-| `mind/generate_robot_dataset.py` | Turns seed phrases into the training set. |
-| `mind/train_robot.py` | QLoRA fine-tuning. |
-| `mind/merge_robot.py` | Merges the adapter into a standalone model. |
-| `mind/verify_model.py` | End-to-end accuracy and prompt-staleness checks. |
+| `mind/mind.py` | Parser, resolver, state files, CLI and the GUI-facing `ask_agent_command()` adapter. |
+| `mind/__init__.py` | Makes `mind` a package so `mind.agent` and `mind.tools` can be imported alongside the parser. |
+| `mind/agent.py` | Ollama tool-calling loop, step cap and one-motion-per-request guard. |
+| `mind/tools.py` | Allow-listed tool handlers with argument validation; returns JSON and validated commands. |
+| `mind/ollama_client.py` | Shared Ollama server bootstrap and chat wrapper. |
+| `mind/agent_system_prompt.txt` | The agent's role, safety rules, reference frame and angle conventions. |
+| `mind/models/qwen3_8b.py` | Standalone chatbot CLI using the shared Ollama client. |
+| `mind/old_plan/` | Archived Qwen3-0.6B classifier pipeline. Historical only; never imported at runtime. |
 | `tests/test_resolver.py` | Resolver regression suite. |
-| `mind/robot_dataset.jsonl` | 3990 training rows. |
-| `mind/robot_dataset_eval.jsonl` | 1716 holdout rows. |
+| `tests/test_mind_tools.py` | Tool-layer validation and IK/reach round-trip suite. |
+| `tests/test_agent.py` | Agent-loop suite with a fake Ollama client. |
 | `movements/robot_arm.py` | Forward/inverse kinematics, gripper, reach envelope. |
 | `movements/pick_place.py` | Pure ten-waypoint sequence, frame interpolation and world-fixed roll policy. |
 | `pick_place_demo/pick_place_gui.py` | Shared pick-place controller: 2D spawn map, 3D decorations, config-bound IK/FK and state writes. |
@@ -259,7 +276,8 @@ Dum-E.py     mind/mind.py          <- language layer
 ### Composition instead of duplication
 
 `Dum-E.py` is now a thin host that composes the tested libraries: `mind/mind.py` owns the
-parser, resolver, state files and model loader; `movements/robot_arm.py` owns the kinematics,
+parser, resolver, state files and CLI; `mind/agent.py` and `mind/tools.py` own the tool agent;
+`movements/robot_arm.py` owns the kinematics,
 animation interpolation and 3-D renderer; `movements/pick_place.py` owns the pure sequence;
 `pick_place_demo/pick_place_gui.py` owns the shared pick-place controller; `keyboard_control/` owns continuous
 jogging and its shared Tk glue; `gui/view_limits.py` owns the origin-anchored zoom and shared pacing constants;
@@ -290,13 +308,14 @@ input text
     |
     | None  (parser abstains)
     v
-[2] model.generate()        Qwen3-0.6B, fine-tuned
-    |                       -> action + direction
+[2] mind/agent.py           Ollama qwen3:8b tool loop
+    |                       -> read tools, then at most one motion tool
+    |                       -> mind/tools.py validates every number
     v
 [3] resolve_command()       validate, clamp, apply to state
     |
     v
-mind/robot_command.json     action, direction, five absolute angles
+mind/robot_command.json     action, direction, six absolute joint values
 ```
 
 ### Parser precedence
@@ -315,7 +334,7 @@ is not the order you would guess. Control words come **last** on purpose.
 4. **Direction plus verb** — turn, tilt, or move, with an action verb, a bare hard turn, or
    a bare middle. This is the main path.
 5. **Middle conflict** — a middle word beside a real left or right. Returns `None` and
-   defers to the model, because the base-angle reading and the arm-pitch reading are
+   defers to the agent, because the base-angle reading and the arm-pitch reading are
    genuinely different and the English is ambiguous.
 6. **Overrides with no direction** — gripper open/close, and "set joint 2 to 45". These
    are reached only when no direction was detected.
@@ -323,7 +342,7 @@ is not the order you would guess. Control words come **last** on purpose.
    real direction or a number still moves: "help me turn left" is a turn, not a help
    request. Reaching this point means nothing moved, so a bare control word is the whole
    intent and the model is not needed to hear it.
-8. **`None`** — abstain, and let the model answer.
+8. **`None`** — abstain, and let the Ollama agent answer.
 
 Within step 7 the order is `home` → `status` → `help`.
 
@@ -345,12 +364,20 @@ plus `up-middle` and `down-middle`. `up-left` and `down-left` are mirrored pairs
 `down-middle` all sit at base 90 and differ only in arm pitch. The remaining seven set
 either the base alone or the arm alone.
 
-### Model fallback
+### Agent fallback
 
-When the parser abstains, the model runs. The model's output is parsed and validated with
-the same resolver; a malformed or unknown `(action, direction)` pair is rejected. If the
-model output is also unusable, the resolver falls back to the neutral state rather than
-writing a partial command.
+When the parser abstains, `mind/agent.py` starts Ollama (lazily), sends the prompt with
+the current pose and the tool schemas, and executes tool calls. Read-only tools are free;
+at most one motion tool is allowed per request, and every numeric argument is validated
+by `mind/tools.py` before the deterministic kinematics run. A motion tool returns a
+command built by `resolve_command()`, so the same validator as the parser applies. If the
+agent fails or uses no motion tool, the arm is left unchanged and `help` is emitted.
+
+Two small normalizations keep filler words from masquerading as directions: `straight
+up/down` is treated as a vertical move rather than the `middle` alias, and a bare `right
+now` (or a `go ahead and` preamble) is ignored when no real direction verb remains, so
+questions like "What are you doing right now?" reach the agent instead of turning right.
+"turn right now" still turns right.
 
 ### The one deliberate abstention
 
@@ -359,7 +386,7 @@ could guess at: "turn left to the middle" and "go to the middle on your left" bo
 base target and an arm target, and the English genuinely admits both readings.
 
 Bare `middle` with no direction at all is *not* an abstention; it is handled directly by
-rule 3, and never reaches the model.
+rule 3, and never reaches the agent.
 
 ---
 
@@ -405,13 +432,15 @@ DIRECTION_PRESETS = {
 
 Omitted columns are left at their current value. This is what makes `middle` non-destructive.
 
-### Parser presets versus model vocabulary
+### Presets versus the agent
 
-The prompt lists **11 spatial directions plus `default` = 12 values**. The parser has
-**13 spatial presets**: it adds `hard-left` and `hard-right`, which are parser-internal.
-The model only ever emits `left` or `right`, and the parser upgrades them to the hard
-variant when a guard word is present. `ALL_DIRECTION_VALUES` is the 13 parser presets plus
-`default`, so it contains **14 values** in total.
+The parser has **13 spatial presets**; it adds `hard-left` and `hard-right` beyond the
+plain directions, and upgrades left/right to the hard variant when a guard word is
+present. `ALL_DIRECTION_VALUES` is the 13 presets plus `default` = **14 values**.
+
+The agent does not choose from this closed set. It calls tools that either return one of
+these validated commands (`home`, `stop`, `status`, `help`, single-joint changes) or
+compute a full six-value pose through inverse kinematics (`move_to`, `move_by`).
 
 ### Joint limits and defaults
 
@@ -509,12 +538,12 @@ which is the figure most references quote.
 The inner bound is a signed quantity reported as a distance. `m` equals `L1 = 400 mm`
 at `joint3 ≈ ±112.07°`, so the inner bound reaches zero within the allowed range; at
 either ±120° limit it is 39.21 mm. See
-[known issue 13](#13-absl1---m-hides-a-sign-change).
+[known issue 8](#8-absl1---m-hides-a-sign-change).
 
 Earlier revisions had the grip depth fall as the fingers opened (`l_g = FINGER_LENGTH·cos(spread)`),
 which made the envelope a *family* of curves — one per opening. The fingers are now rigid
 curled talons and `l_g` is the **constant** 88.02 mm, so the opening splay no longer touches
-the arm's kinematics at all. See [known issue 14](#14-opening-once-leaked-into-the-kinematic-chain).
+the arm's kinematics at all. See [known issue 9](#9-opening-once-leaked-into-the-kinematic-chain).
 
 ### Verification
 
@@ -773,111 +802,51 @@ python mind/verify_kinematics_down.py
 
 ---
 
-## Training the model
+## The tool agent
 
-### The pipeline
+The agent is a generic command interpreter, not a classifier. It is imported lazily by
+`mind/mind.py` when the parser abstains. `mind/ollama_client.py` starts Ollama if needed,
+checks that `qwen3:8b` is installed, and chats with `think=False`, `temperature=0` and
+`keep_alive="10m"`. Every reply is bounded by a six-step cap.
 
-```
-system_prompt.txt  +  seed phrases
-        |
-        v
-generate_robot_dataset.py      expand, validate, balance, split
-        |
-        +--> robot_dataset.jsonl         3990 rows   (training)
-        +--> robot_dataset_eval.jsonl    1716 rows   (holdout, 10%)
-        |
-        v
-train_robot.py                 QLoRA fine-tune
-        |
-        v
-dum-e-qwen3-robot/             adapter, 10,143,888 bytes
-        |
-        v
-merge_robot.py                 fp16 CPU merge, 2 GB shards
-        |
-        v
-dum-e-qwen3-merged/            standalone model, 1,192,134,784 bytes
-```
+### Tools exposed to the model
 
-### Dataset construction
+| Tool | What it does |
+|---|---|
+| `get_state` | Read the six remembered joint values. |
+| `describe_pose` | FK from the current pose: grip point and tool axis. No motion. |
+| `check_reach` | Geometric and limit-valid reachability of an x/y/z target. No motion. |
+| `set_joint` | Set a named joint to an angle in degrees; aliases and word numbers accepted. |
+| `set_gripper` | Set normalized closure 0..1, or legacy 0..100 opening percent. |
+| `move_to` | Solve IK for an x/y/z grip-point target and emit a full validated pose. |
+| `move_by` | FK from the current pose, offset by a world direction and distance, then IK. |
+| `home`, `stop`, `status`, `help` | The matching control commands. |
+| `pick_and_place` | Plan the existing ten-waypoint sequence; does not move the arm. |
 
-124 seed phrases, grouped by action — `turn` 16, `tilt` 14, `move` 31, `home` 12,
-`stop` 11, `status` 16, `help` 24 — expand into 15 `(action, direction)` classes. Each
-seed is decorated with 12 prefixes and 10 suffixes, giving up to 120 candidate rows, which
-are then deduplicated with `sorted(set(rows))` so one seed cannot contribute the same
-prompt twice. A per-class counter caps output at `ROWS_PER_CLASS = 570`, and a 10% slice
-(`EVAL_FRACTION`) is held back.
+### Safety rules
 
-Note that the dedup is *within* a seed. There is no cross-seed collision check, so two
-different seeds that happen to produce the same normalised prompt with different targets
-would both survive.
+- Tools are an allow-list in `mind/tools.py`; the model cannot call arbitrary Python.
+- Tool schemas constrain `wrist` to `auto`, `down` or numeric degrees and `move_by`
+  direction to the six world axes, so the model cannot invent values like `wrist="palm"`.
+- The model may emit angle or coordinate numbers, but only as **tool arguments**. Joint
+  names are aliased, every number is checked against `core.robot_contract.JOINT_LIMITS`,
+  unreachable targets go through `is_reachable()` / `solve_ik_limited()`, and any bad
+  value is returned to the model as a structured error so it can retry.
+- Read-only tools are unrestricted. `set_joint`, `set_gripper`, `move_to`, `move_by`,
+  `home` and `stop` are motions: **at most one per request**.
+- `pick_and_place` plans only. Run the sequence from the GUI's Pick & place mode.
+- If Ollama is unavailable, the parser still works and general commands return a clear
+  error with the arm unchanged. No exception escapes to crash the CLI or GUI.
 
-| Action | Direction | Train rows |
-|---|---|---|
-| `move` | `up-left` | 125 |
-| `move` | `up-right` | 133 |
-| `move` | `down-left` | 80 |
-| `move` | `down-right` | 69 |
-| `move` | `up-middle` | 74 |
-| `move` | `down-middle` | 89 |
-| `tilt` | `up` | 291 |
-| `tilt` | `down` | 279 |
-| `turn` | `left` | 127 |
-| `turn` | `right` | 174 |
-| `turn` | `middle` | 269 |
-| `home` | `default` | 570 |
-| `stop` | `default` | 570 |
-| `status` | `default` | 570 |
-| `help` | `default` | 570 |
-| | **Total** | **3990** |
-
-The `default`-direction classes are saturated at the cap because their seeds expand
-cleanly. The `move` compounds are under-represented, which is a direct cause of the
-retrain regression documented below.
-
-### Rebuilding from scratch
-
-The system prompt is embedded verbatim in **every** training row. Changing
-`system_prompt.txt` without regenerating the dataset leaves the two inconsistent, and
-`verify_model.py` will flag the staleness.
+### Running the agent CLI
 
 ```bash
-python mind/generate_robot_dataset.py     # rewrite both JSONL files
-python mind/train_robot.py                # QLoRA, ~31 min/epoch on CPU
-python mind/merge_robot.py                # adapter -> standalone model
-python mind/verify_model.py               # accuracy + staleness
+python mind/mind.py
 ```
 
-### Training configuration
-
-| Setting | Value |
-|---|---|
-| Base model | `Qwen/Qwen3-0.6B` |
-| Training quantization | 4-bit NF4, double quant, bf16 compute |
-| LoRA | `r=8`, `alpha=16`, `dropout=0.05` |
-| Target modules | `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` |
-| Steps | 1000, checkpoint every 250 |
-| Batch | 1, gradient accumulation 4 (effective 4) |
-| Optimiser | `paged_adamw_8bit`, lr `1e-4`, cosine, 100 warmup steps |
-| Seed | 42 |
-
-Inference does **not** use the training quantization. `_load_model()` loads the merged
-model with `load_in_8bit=True` and bf16 compute, so the adapter is trained at 4-bit NF4
-and served at 8-bit. That asymmetry is deliberate and is why accuracy must be measured
-through `verify_model.py` rather than assumed from the training run.
-
-### Two invariants to preserve when modifying training code
-
-`train_robot.py` carries both of these in its module docstring, and both exist because
-something went wrong without them.
-
-- **`apply_chat_template(..., enable_thinking=False)`, exactly as at inference.** Qwen3
-  emits a `<think>` preamble by default, so the model never reaches the JSON and every
-  prediction is corrupted. Training and inference must agree on this.
-- **`max_length` must exceed the longest formatted row.** It is now auto-computed as
-  `max(lengths) + 8`. Do not hardcode it: the previous run used 256 against roughly
-  380-token rows, which silently truncated the answer off the end of every example while
-  training loss still looked healthy.
+Ask something the parser does not cover, for example "put the gripper at x=500, y=0,
+z=200" or "what is the grip point right now?". Known commands such as "turn left" stay
+on the local path and never start Ollama.
 
 ---
 
@@ -1045,15 +1014,15 @@ committed scripts — the rest were run ad hoc and are not in the repository.
 
 | Check | Where it lives | Result |
 |---|---|---|
-| Resolver suite | `tests/test_resolver.py` | **768 checks, 0 failed** (current) |
-| Root unittest suite | `tests/` | **158 tests, 4 failures, 10 errors** (current, Python 3.13 / .venv) |
-| Pick-place unittest suite | `tests/pick_place/` | **60 tests, 14 failures, 7 errors** (current, Python 3.13 / .venv) |
+| Resolver suite | `tests/test_resolver.py` | **774 checks, 0 failed** (current) |
+| Tool-layer suite | `tests/test_mind_tools.py` | **57 checks, 0 failed** (current) |
+| Agent-loop suite | `tests/test_agent.py` | **22 checks, 0 failed** (fake client, no server) |
+| Root unittest suite | `tests/` | **158 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv) |
+| Pick-place unittest suite | `tests/pick_place/` | **60 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv) |
 | Static analysis | `pyrightconfig.json` | Not rerun in this session |
 | FK -> IK -> FK round-trip | `robot_arm.verify_fk_ik()` | **40 / 40** at 0.000000 mm |
-| Dataset prompt staleness | `mind/verify_model.py` | **0 stale rows** of 1716 |
-| End-to-end pipeline | `mind/verify_model.py` | **1679 / 1681** = 99.9% |
-| Model on its own share | `mind/verify_model.py` | **119 / 120** = 99.2% |
-| Parser coverage of holdout | ad hoc | **91.0%** (1561 / 1716) answered locally |
+| Parser fast path | ad hoc | Known commands emit locally; no agent/Ollama import |
+| Agent tool smoke | real `qwen3:8b` | General spatial command writes a full validated pose |
 | Differential parser harness | ad hoc | **57,651 / 57,651**, worst error 0.0000 mm |
 | Golden geometry suite | ad hoc | **22 / 22** |
 | Naming audit | ad hoc | **11 files, 0 problems** |
@@ -1063,24 +1032,21 @@ GUI tests intentionally pass lightweight fakes where Tk or Matplotlib objects ar
 expected, so those test files disable the matching Pyright diagnostics locally.
 Production modules remain fully checked.
 
-The parser coverage number is the one that explains the rest. The deterministic parser
-answers 91.0% of the holdout on its own, so the model only ever sees the remaining ~9% —
-and on that slice it scores 99.2%. The end-to-end figure is the whole pipeline, parser
-and model combined.
+The three script-based suites are the fast checks for the language layer. The
+agent-loop suite uses a fake client, so it needs neither Ollama nor a model download.
 
-The all-green unittest counts previously listed here were historical; the current
-local run is recorded in the table above. The root-suite failures/errors are
-mostly stale harness expectations around the current `dume_compat` / GUI runtime
-layout plus two renderer/roll expectation mismatches. The pick-place
-failures/errors mix stale constant names in tests with geometry expectations that
-no longer match the current pick-place model (seat-depth target offset and the
-current annulus/clearance behavior).
+The root and pick-place suites were repaired in this revision. Missing legacy
+aliases are re-exported from `dume_compat.py`, `gui/robot_arm_gui.py` and
+`pick_place_demo/ball_pick_place_demo.py`; stale keyboard, renderer and
+pick-place geometry expectations now follow the current CAD-based source
+behavior. All five Python suites listed above are green.
 
 Reproduce the committed checks with:
 
 ```bash
 python tests/test_resolver.py
-python mind/verify_model.py
+python tests/test_mind_tools.py
+python tests/test_agent.py
 ```
 
 ---
@@ -1099,63 +1065,19 @@ physical joint ranges from `core/robot_contract.py`: base is `−180–180°`, s
 the shared kinematics directly instead of carrying a second mathematical implementation, so
 the GUI and CLI cannot drift in behavior either.
 
-### 2. The shipped adapter predates the current dataset
-
-`mind/dum-e-qwen3-robot/` is the **pre-retrain** adapter. The committed datasets contain
-`up-middle` and `down-middle`, which the shipped weights have never been trained on.
-Behaviour for those two directions is handled by the deterministic parser, not the model.
-
-### 3. A full retrain regressed and was rolled back
-
-A 1000-step retrain on the current data (2026-09-28) reduced accuracy:
-
-| | Shipped | Retrained |
-|---|---|---|
-| End-to-end | 99.9% | 96.2% |
-| Model share | 119 / 120 | 57 / 120 |
-
-Training itself looked healthy — loss 3.29 → 0.02, token accuracy 0.994 — and the
-`middle` probe improved from 13/28 to 22/28. The regression is a `status` → `help` collapse
-on prompts like "summarise the last command", which are labelled `status` but sit close to
-`help` phrasing.
-
-The retrain was rolled back and the original weights restored byte-for-byte. The regressed
-artifacts are preserved at
-`%TEMP%\opencode\model_new_trained\` for inspection. **Do not retrain until the seed
-overlap is fixed.**
-
-### 4. A seed's verb contradicts its label
-
-The seed `"Tilt down and center the base"` is labelled `move` / `down-middle`, but
-"tilt" is a `tilt` action. This teaches the model that action words are unreliable, and it
-is a contributing cause of issue 3.
-
-### 5. `HELP_TEXT` compound middle directions — resolved
+### 2. `HELP_TEXT` compound middle directions — resolved
 
 `HELP_TEXT` in `mind/mind.py` (reused by the main GUI) now advertises
 `up-middle` and `down-middle` alongside the other compound directions, matching
 the parser and the direction table.
 
-### 6. `_load_model()` has no error handling
-
-Both `Dum-E.py` and `mind/mind.py` call `_load_model()` at the top level with no
-`try`/`except`. Because the merged model is gitignored, a fresh clone hits this on the
-first prompt that the parser cannot answer, and the user gets a `from_pretrained` stack
-trace instead of "run `mind/merge_robot.py` first".
-
-### 7. `mind/Dum-E.spec` cannot produce a working build
-
-The PyInstaller spec packages `mind/mind.py` — the CLI — rather than `Dum-E.py`, and
-specifies `datas=[]`, so the 1.19 GB merged model is not bundled. A frozen build will
-start and then fail on its first model load.
-
-### 8. An orphan file at the repository root
+### 3. An orphan file at the repository root
 
 `robot_command.json` exists at the repo root. The brain reads and writes
 `mind/robot_command.json`. Nothing reads the root copy. It is a leftover from the pre-`mind/`
 layout and is gitignored.
 
-### 9. Sub-documentation was stale — corrected in this release
+### 4. Sub-documentation was stale — corrected in this release
 
 Both sub-documents previously carried numbers derived from a gripper model the code never
 used: `l_g = finger_length/2 · cos(spread)`, a pre-tripod **half-length** model. Under it,
@@ -1167,7 +1089,7 @@ gripper models; that, not a typo, is why every downstream number was off.
 
 That full-length model has itself since been replaced: the fingers are now CAD-matched rigid curled
 talons and the grip depth is the constant `l_g = 88.02 mm` (see
-[issue 14](#14-opening-once-leaked-into-the-kinematic-chain)). The current figures are
+[issue 9](#9-opening-once-leaked-into-the-kinematic-chain)). The current figures are
 `m_g = 608.58 mm` at `joint3 = -60°` and a maximum reach of **1100.34 mm** at `joint3 = 0°`.
 
 Also stale and now fixed:
@@ -1177,27 +1099,28 @@ Also stale and now fixed:
   `WRIST_STEM_ANGLE` as a *fixed* stem kink rather than a commandable fourth joint, and
   omitted `joint3` from the `JOINT_LIMITS` listing. It now documents the repaired
   `RobotArm` facade as well.
-- `mind/README-DUM-E.txt` previously reported `test_resolver.py` as having 211 assertions; the
-  current suite lives at `tests/test_resolver.py` and runs 768 checks.
+- The retired `mind/README-DUM-E.txt` previously reported `test_resolver.py` as having 211
+  assertions. It now lives at `mind/old_plan/README-DUM-E.txt`; the current suite is
+  `tests/test_resolver.py` with 774 checks.
 
 Every numeric claim in `movements/README.md` is now re-derived from
 `movements/robot_arm.py`, and every Python block in both documents executes as written.
 Trust the source code over any document for numeric values.
 
-### 10. `features_macro/` has been removed
+### 5. `features_macro/` has been removed
 
 The old `features_macro/hand_recognition.py` placeholder was a 0-byte file with no
 MediaPipe, OpenCV or gesture logic. Gesture control now lives in
 `vision/hand_recognition.py`.
 
-### 11. `explain.txt` has been removed
+### 6. `explain.txt` has been removed
 
 It was tracked but described a different system: an ESP32/Arduino C++ firmware with
 `JOINT_PINS`, 150 mm links, and a `MOVE_JOINT` text protocol. None of that exists in this
 repository. It was the design ancestor of the current `{"action", "direction"}` flow, not
 documentation of it, so the deletion is committed and the file is gitignored.
 
-### 12. The reach envelope depends on `joint3`, and dead code hides it
+### 7. The reach envelope depends on `joint3`, and dead code hides it
 
 `movements/robot_arm.py` once had two functions that computed reach bounds:
 
@@ -1211,7 +1134,7 @@ right only when `joint3 == WRIST_STEM_ANGLE == -60°`; it has been removed so th
 competing reach-bound implementation. The unused reach helpers in `Dum-E.py` were also
 removed; its `is_reachable` delegates to inverse kinematics directly.
 
-### 13. `abs(L1 - m)` hides a sign change
+### 8. `abs(L1 - m)` hides a sign change
 
 The inner reach bound is reported as `abs(L1 - m)`. With the current dimensions, `m`
 equals `L1 = 400 mm` at `joint3 ≈ ±112.07°`, inside the allowed wrist travel, so the
@@ -1219,7 +1142,7 @@ inner bound reaches zero there. At either wrist limit (`joint3 = ±120°`), the 
 bound is 39.21 mm. The bound is symmetric in the sign of `joint3` because `m` depends
 on `cos(joint3)`.
 
-### 14. Opening once leaked into the kinematic chain
+### 9. Opening once leaked into the kinematic chain
 
 The grip depth used to be computed from the finger spread,
 `l_g = FINGER_LENGTH · cos(spread)`, which is a property of the *gripper* but was fed
@@ -1246,32 +1169,29 @@ The root contains the runnable entry points, the shared state/bridge files, and 
 | Dum-E.py | Main 3-finger desktop GUI (command, joint, XYZ, keyboard, pick-and-place modes). | Run python Dum-E.py. Uses dume_compat.py, gui/, mind/, movements/, core/. |
 | Dum-E-2finger.py | Same main GUI configured for a 2-finger gripper. | Run python Dum-E-2finger.py. |
 | dume_compat.py | Backward-compatible adapter layer over the shared kinematics/renderer API. | Imported by the GUIs/launchers; prefer movements/robot_arm.py for new code. |
-| motor_controller.py | PC-side bridge: watches 
-obot_state.json, validates it, sends serial CSV to ESP32. | Run python motor_controller.py --port COM3. |
+| motor_controller.py | PC-side bridge: watches robot_state.json, validates it, sends serial CSV to ESP32. | Run python motor_controller.py --port COM3. |
 | sim_dume.m | MATLAB/Simulink follower for live/simulated pose updates. | Reads bridge/state files used by the simulation workflow. |
-| 
-obot_state.json | Live shared pose state (degrees + normalized gripper closure). | Written by GUIs/controllers; consumed by motor bridge / Simscape followers. |
-| 
-obot_command.json | Command record (legacy/root mirror). | Canonical language command file is mind/robot_command.json. |
+| robot_state.json | Live shared pose state (degrees + normalized gripper closure). | Written by GUIs/controllers; consumed by motor bridge / Simscape followers. |
+| robot_command.json | Command record (legacy/root mirror). | Canonical language command file is mind/robot_command.json. |
 | simulation_bridge.json | GUI -> Simulink bridge envelope for pose/pick-place events. | Produced by core/simulation_bridge.py. |
 | loop_constraints.json | Gripper closed-loop joint constraints for Simscape import. | Used by MATLAB import/follow scripts. |
 | cad_inertia_estimates.json | Preliminary CAD-derived mass/inertia estimates. | Not verified physical properties. |
 | dum_e_v2_mk16.urdf | Robot URDF used by Simscape export/import flow. | Mechanical source for kinematic/visual frames. |
-| pyrightconfig.json | Static type-checking configuration. | Excludes generated/large model folders. |
+| pyrightconfig.json | Static type-checking configuration. | Excludes `mind/old_plan/` and generated folders. |
 | core/ | Shared contract, atomic state I/O, pose mapping, Simulink bridge helpers. | See core/README.md. |
 | movements/ | Kinematics, interpolation, gripper math, pick-place planner. | See movements/README.md. |
 | gui/ | Tk/Matplotlib GUI widgets, view limits, animation and pose helpers. | See gui/README.md. |
-| mind/ | Natural-language parser/model runtime, prompt, datasets, training/verify scripts. | See mind/README-DUM-E.txt. |
-| ision/ | Webcam hand-pose IK controller. | See ision/README.md. |
+| mind/ | Parser, Ollama tool agent, validated tools and CLI; `old_plan/` archives the retired classifier. | See mind/README.md. |
+| vision/ | Webcam hand-pose IK controller. | See vision/README.md. |
 | keyboard_control/ | Keyboard jog controller and simulator. | See keyboard_control/README.md. |
 | pick_place_demo/ | Shared pick-and-place GUI/controller/tests/calculation notes. | See pick_place_demo/README.md. |
-| ctual_application/ | Embedded firmware (ESP32 + CubeMars CAN + MG996R PWM). | See ctual_application/README.md. |
+| actual_application/ | Embedded firmware (ESP32 + CubeMars CAN + MG996R PWM). | See actual_application/README.md. |
 | MatlabSim/ | Simscape/Simulink models, import helpers, and local pick-place MATLAB runner. | See MatlabSim/README.md. |
 | 3D_model/ | CAD STEP source exports (reference geometry). | See 3D_model/README.md. |
 | meshes/ | STL meshes used by rendering/URDF workflows. | Binary assets. |
 | docs/ | Reports and technical documents (algorithms/math, kinematics note, generated overviews). | See docs/README.md. |
-| 	ests/ | Automated unit/integration-style tests (no hardware required for most). | See 	ests/README.md. |
-| gent/ | Placeholder package (currently empty). | Reserved; no runtime behavior. |
+| tests/ | Automated unit/integration-style tests (no hardware required for most). | See tests/README.md. |
+| agent/ | Placeholder package (currently empty). | Reserved; no runtime behavior. |
 | hearing/ | Placeholder package (currently empty). | Reserved; no runtime behavior. |
 
 Generated/local-only directories such as .venv/, __pycache__/, .git/, and model weight folders are environment artifacts, not source-of-truth documentation.
@@ -1282,11 +1202,12 @@ Generated/local-only directories such as .venv/, __pycache__/, .git/, and model 
 |---|---|---|
 | docs/Algorithms.md | Detailed report of the math and algorithms used across the project (kinematics, IK modes, pick/place planning, parsing, control, bridge, tests/training). | Current maintainer report (this update). |
 | docs/KINEMATICS_FK_IK.txt | Focused FK/IK derivation note for the arm model. | Current. |
-| mind/README-DUM-E.txt | Full parser and resolver reference, every rule, every regex | Current - presets, state-file ownership and verification figures corrected |
+| mind/README.md | Agent runtime contract: tools, safety rules, Ollama setup and tests | Current |
 | movements/README.md | Kinematics derivation, signed-radius reasoning, effective forearm | Current - equations, examples and reach values re-derived from source |
-| ision/README.md | Palm-pose IK control map, calibration, tuning and troubleshooting | Current - pinch-to-closure map corrected |
+| vision/README.md | Palm-pose IK control map, calibration, tuning and troubleshooting | Current - pinch-to-closure map corrected |
 | keyboard_control/README.md | Keyboard jog map, CLI/GUI options, simulator and safety notes | Current |
-| mind/system_prompt.txt | The model's exact contract | Source of truth |
+| mind/agent_system_prompt.txt | The agent's exact role, safety rules and frame conventions | Source of truth for tool use |
+| mind/old_plan/README.md | Why the Qwen3-0.6B pipeline is archived | Historical only |
 
 For anything the sub-documents disagree on, the source code wins.
 

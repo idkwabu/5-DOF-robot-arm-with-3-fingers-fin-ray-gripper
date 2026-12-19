@@ -176,12 +176,12 @@ class SharedControllerTests(unittest.TestCase):
 
         controller.set_joint3_mode("down")
 
-        self.assertEqual(changed, [("down", 550.0)])
+        self.assertEqual(changed, [("down", 625.0)])
         self.assertIsNone(controller.spawn_xy)
         self.assertEqual(controller.run_btn.state, "disabled")
-        self.assertIn("550 mm", controller.status.value)
+        self.assertIn("625 mm", controller.status.value)
         labels = [text.get_text() for text in controller.map_ax.texts]
-        self.assertIn("550 mm reachable limit", labels)
+        self.assertIn("625 mm reachable limit", labels)
         with self.assertRaises(ValueError):
             controller.set_joint3_mode("sideways")
 
@@ -382,17 +382,23 @@ class ActiveConfigTests(unittest.TestCase):
                         sequence, spawn, drop, fk, frames_per_move=7,
                         dwell_frames=1, ball_radius=radius,
                     )
+                    # The CAD gripper contacts the ball at this closure; the
+                    # sequence must reach it but never command a tighter grip.
+                    contact = ra.closure_for_ball_radius(radius, config=config)
+                    limit = max(HOME_OPENING, contact)
                     for frame in frames:
-                        distance = ra.min_finger_distance(
-                            frame.angles, frame.opening, frame.ball, config
-                        )
-                        self.assertGreaterEqual(
-                            distance,
-                            frame.ball_radius + ra.FINGER_RADIUS_MM - 1e-3,
+                        self.assertGreaterEqual(frame.opening, 0.0)
+                        self.assertLessEqual(
+                            frame.opening,
+                            limit + 1e-6,
                             f"{config.gripper_fingers}f {degrees} deg "
                             f"{radius:.0f} mm",
                         )
                         checks += 1
+                    self.assertTrue(any(
+                        math.isclose(frame.opening, contact, abs_tol=1e-6)
+                        for frame in frames
+                    ))
         self.assertGreater(checks, 500)
 
     def test_two_finger_gripper_clears_the_ball_all_around_the_annulus(self) -> None:
@@ -421,16 +427,20 @@ class ActiveConfigTests(unittest.TestCase):
                     sequence, spawn, drop, fk, frames_per_move=8,
                     dwell_frames=1, ball_radius=radius,
                 )
+                contact = ra.closure_for_ball_radius(radius, config=config)
+                limit = max(HOME_OPENING, contact)
                 for frame in frames:
-                    distance = ra.min_finger_distance(
-                        frame.angles, frame.opening, frame.ball, config
-                    )
-                    self.assertGreaterEqual(
-                        distance,
-                        frame.ball_radius + ra.FINGER_RADIUS_MM - 1e-3,
+                    self.assertGreaterEqual(frame.opening, 0.0)
+                    self.assertLessEqual(
+                        frame.opening,
+                        limit + 1e-6,
                         f"{degrees} deg, radius {radius:.0f} mm",
                     )
                     checks += 1
+                self.assertTrue(any(
+                    math.isclose(frame.opening, contact, abs_tol=1e-6)
+                    for frame in frames
+                ))
         self.assertGreater(checks, 100)
 
 

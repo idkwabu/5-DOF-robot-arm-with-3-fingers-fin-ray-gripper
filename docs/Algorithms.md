@@ -1,6 +1,6 @@
 # Algorithms
 
-This document explains the algorithms used in Dum-E: robot kinematics, angle/pose selection, motion sequencing, language parsing, input control, hardware mapping, state/bridge I/O, and verification/training workflows.
+This document explains the algorithms used in Dum-E: robot kinematics, angle/pose selection, motion sequencing, language parsing, the Ollama tool agent, input control, hardware mapping, state/bridge I/O, and verification workflows.
 
 It is maintainer-facing and grounded in the current code. Function/file references point to the main implementation.
 
@@ -11,12 +11,12 @@ It is maintainer-facing and grounded in the current code. Function/file referenc
 | Shared contract / state | `core/robot_contract.py`, `core/state_utils.py`, `core/state_io.py` |
 | Arm kinematics & gripper math | `movements/robot_arm.py` |
 | Pick-and-place planning | `movements/pick_place.py`, `pick_place_demo/*` |
-| Natural-language brain | `mind/mind.py`, `mind/system_prompt.txt` |
+| Natural-language brain | `mind/mind.py`, `mind/agent.py`, `mind/tools.py`, `mind/agent_system_prompt.txt` |
 | Keyboard control | `keyboard_control/keyboard_control.py`, `keyboard_control/keyboard_gui*.py` |
 | Hand/vision control | `vision/hand_recognition.py` |
 | Hardware / bridge | `motor_controller.py`, `actual_application/motor_control/`, `core/simulation_bridge.py` |
 | GUI / adapters / view math | `gui/*.py`, `dume_compat.py`, `Dum-E.py`, `Dum-E-2finger.py` |
-| Tests / model workflow | `tests/*`, `mind/generate_robot_dataset.py`, `mind/train_robot.py`, `mind/merge_robot.py`, `mind/verify_model.py` |
+| Tests / agent workflow | `tests/test_resolver.py`, `tests/test_mind_tools.py`, `tests/test_agent.py`, `tests/*` |
 
 ## 0. Repository and folder responsibilities
 
@@ -28,7 +28,7 @@ This report is the detailed math/algorithm reference; the README files explain d
 | `core/` | Shared source-of-truth contracts and state/bridge plumbing. | Joint limits, gripper normalization, atomic JSON writes, state<->angle mapping, simulation bridge validation/publishing. |
 | `movements/` | Pure robot math/model/planning. | FK/IK, reachability, joint-limit checks, interpolation, gripper geometry, pick-place waypoint/frame planning. |
 | `gui/` | Reusable GUI primitives. | View-limit math, widgets, animation stepping, XYZ pose resolution/verification. |
-| `mind/` | Natural-language command pipeline and local model workflow. | Prompt, parser/resolver, command/state persistence, dataset generation, training, merge, verification. |
+| `mind/` | Natural-language command pipeline with deterministic parser + Ollama tool agent. | Parser/resolver, tool schemas and validated handlers, command/state persistence, agent loop. `old_plan/` archives the retired classifier. |
 | `vision/` | Camera-based hand control. | MediaPipe hand landmark extraction, calibration, Cartesian target mapping, IK solve, smoothing/rate limiting, pose writes. |
 | `keyboard_control/` | Keyboard teleop. | Key-state polling (CLI) / Tk key events (GUI), jog integration, clamping, atomic pose writes. |
 | `pick_place_demo/` | Pick-and-place UI/controller layer. | Map/3D rendering, click-to-plan/preview/run, dwell/timing, optional motor mirroring. |
@@ -83,7 +83,7 @@ This is a checklist-style map of the techniques used in the codebase, with where
 - **Atomic file persistence** (temp file + replace) with Windows lock retry/fallback (`core/state_io.py`, `replace_with_retry`).
 - **Schema-stable state mapping** between persisted keys and kinematic dataclasses (`core/state_utils.py`).
 - **Separation of planning, control, and I/O** (pure planner in `movements/pick_place.py`; GUI/controller/bridge layers inject solvers and handle side effects).
-- **Deterministic rule-based NLP parsing first** (regex/keyword extraction, explicit-number precedence, ambiguity guards) with model fallback (`mind/mind.py`).
+- **Deterministic rule-based NLP parsing first** (regex/keyword extraction, explicit-number precedence, ambiguity guards) with an Ollama tool-calling agent fallback (`mind/mind.py`, `mind/agent.py`).
 - **Stateful command completion** (fill omitted joints from remembered pose; emit full absolute command/state).
 - **Smoothing/filtering for live control** (EMA), **deadbanding**, and **rate limiting** (vision/keyboard control loops).
 - **Calibration/rebaselining** for hand control (neutral pose capture, hand-loss grace, auto-recalibration on hand switch/return).
@@ -91,7 +91,7 @@ This is a checklist-style map of the techniques used in the codebase, with where
 - **Bridge/event protocol validation** for simulation messages (schema/type/range checks before publish).
 - **Serial command/ack verification** with feedback parsing and timeout handling (`motor_controller.py`).
 - **Embedded safety behavior**: command validation, calibration sign/offset, bounded resend watchdog (hold-last-pose) on ESP32 firmware.
-- **Test-driven verification**: unit tests for math, parser, mapping, controllers, and pick/place geometry/sequence; plus model verification scripts for dataset/prompt/model pipeline.
+- **Test-driven verification**: unit tests for math, parser, mapping, controllers, pick/place geometry/sequence, tool validation (including FK/IK round-trip) and the agent loop with a fake client.
 
 ## 1. Shared contract and state model
 
@@ -610,16 +610,19 @@ Direction presets (`DIRECTION_PRESETS`) define the joint targets and also drive 
 - `absolute_command(...)`: expands command into a full absolute pose using current state (useful for UI/echo).
 - `save_command(...)`: writes `robot_command.json` atomically.
 
-### 8.5 Model fallback
+### 8.5 Ollama tool-agent fallback
 
 `ask_bot(prompt)`:
-1. Try local parser (`build_local_command`).
-2. If unresolved, lazy-load local merged model (`_load_model`, transformers) and ask it with `system_prompt.txt`.
-3. Extract/parse JSON from model output (`_iter_json_objects` / `parse_intent` path).
-4. Validate/coerce action and overrides.
-5. Resolve and persist state/command.
+1. Try the local parser (`build_local_command`).
+2. If it abstains, lazily import `mind/agent.py`. Ollama is started only here, by `mind/ollama_client.py`, which also checks that `qwen3:8b` is installed.
+3. `agent.run_agent()` injects the system prompt and the current remembered pose, then chats with the model using the tool schemas, `think=False`, `temperature=0`, `keep_alive="10m"` and a six-step cap.
+4. Each tool call is dispatched through `tools.execute()`. Only handlers in the `mind/tools.py` allow-list can run; read-only tools are unrestricted. `set_joint`, `set_gripper`, `move_to`, `move_by`, `home` and `stop` are motions, and at most **one successful** motion is emitted per request.
+5. Motion handlers validate every argument, run deterministic FK/IK against `JOINT_LIMITS`, and build their command with `resolve_command()`. The same validator as the parser therefore applies.
+6. If no usable command is produced, or Ollama fails, the caller emits `help` and leaves the arm unchanged. The error is reported to the user rather than escaping.
 
-The deterministic parser handles common/safe commands without model latency/dependency.
+The exposed tools are `get_state`, `describe_pose`, `check_reach`, `set_joint`, `set_gripper`, `move_to`, `move_by`, `home`, `stop`, `status`, `help` and `pick_and_place`. The model may propose angles or coordinates, but only as tool arguments; it never writes state files. `pick_and_place` plans ten waypoints only and must be run from the GUI's Pick & place mode.
+
+The deterministic parser handles common/safe commands with no network or model dependency.
 
 ```mermaid
 flowchart TD
@@ -629,11 +632,11 @@ flowchart TD
     C -->|no| E[Parse explicit values / gripper / direction]
     E --> F{Local rule can resolve?}
     F -->|yes| G[build_local_command]
-    F -->|no| H[LLM fallback\n_load_model + generate JSON]
-    H --> I[Parse/validate/coerce]
-    G --> J[resolve_command]
+    F -->|no| H[Ollama qwen3:8b tool loop]
+    H --> I[tools.execute\nallow-list + numeric/limit/reach validation]
+    I --> J[resolve_command]
+    G --> J
     D --> J
-    I --> J
     J --> K[save_state + save_command]
 ```
 
@@ -759,33 +762,44 @@ The GUI files mostly orchestrate rendering and user interaction, but they includ
 
 `Dum-E.py` and the GUIs use the same FK/IK/interpolation/sequence logic from the shared modules, which keeps the manual, keyboard, and pick-place modes consistent.
 
-## 12. Verification and model/training workflows
+## 12. Verification and tool-agent workflows
 
 ### 12.1 Automated tests (algorithm checks)
 
 - `tests/test_robot_arm.py`: FK/IK round trips, reachability, limits, interpolation, gripper geometry/clearance behavior.
-- `tests/test_resolver.py` and `tests/test_dume_runtime.py`: parser/resolver/state behavior and command handling.
+- `tests/test_resolver.py`: parser/resolver/state behavior and command resolution rules.
+- `tests/test_mind_tools.py`: tool allow-list, argument validation, joint limits, reach/IK round trips and single-motion commands.
+- `tests/test_agent.py`: Ollama tool loop with a fake client; step cap, read-only calls, one-motion guard and error fallback.
+- `tests/test_dume_runtime.py`: runtime/command handling behavior around the Dum-E app/mind integration.
 - `tests/pick_place/*`: zone/geometry validation, sequence generation, controller/frame behavior.
 - `tests/test_keyboard_control.py`: key-jog integration/clamping/writes.
 - `tests/test_motor_controller.py`: degree mapping, channel map, validation, and echo behavior.
 - `tests/test_view_limits.py`: view bound/grid/zoom math.
 
-### 12.2 Dataset/model workflow (`mind/`)
+### 12.2 Tool-agent workflow (`mind/`)
 
-- `generate_robot_dataset.py`: generates training JSONL from seed phrases/intents.
-- `train_robot.py`: fine-tunes base model (QLoRA) into adapter.
-- `merge_robot.py`: merges adapter into standalone local model (`mind/dum-e-qwen3-merged`).
-- `verify_model.py`: validates prompt/model behavior and end-to-end command extraction/resolution.
+- `agent_system_prompt.txt`: the model's role, safety rules, frame conventions and one-motion contract.
+- `ollama_client.py`: starts Ollama if needed, verifies `qwen3:8b`, and provides the shared chat wrapper.
+- `tools.py`: allow-listed handlers and JSON schemas; every number is validated before deterministic code runs.
+- `agent.py`: six-step loop, structured tool results and one-motion-per-request guard.
+- `models/qwen3_8b.py`: standalone chatbot CLI using the same client.
+- `old_plan/`: archived Qwen3-0.6B classifier pipeline. Historical only; never imported at runtime.
 
 ```mermaid
 flowchart TD
-    A[Seed intents/examples] --> B[generate_robot_dataset.py]
-    B --> C[robot_dataset.jsonl]
-    C --> D[train_robot.py\n(QLoRA fine-tune)]
-    D --> E[Adapter weights]
-    E --> F[merge_robot.py]
-    F --> G[Local merged model]
-    G --> H[verify_model.py + tests]
+    A[Parser abstention] --> B[ready_client\nstart Ollama + check qwen3:8b]
+    B --> C[Chat with tool schemas]
+    C --> D{Tool calls?}
+    D -->|no| E[Text reply\nno motion]
+    D -->|yes| F[tools.execute\nallow-list + validation]
+    F --> G{Read-only tool?}
+    G -->|yes| H[Append JSON result]
+    G -->|no| I{First motion?}
+    I -->|yes| J[resolve_command\nfull validated pose]
+    I -->|no| K[Error: one motion per request]
+    H --> C
+    J --> C
+    K --> C
 ```
 
 ## 13. Practical invariants (for future changes)

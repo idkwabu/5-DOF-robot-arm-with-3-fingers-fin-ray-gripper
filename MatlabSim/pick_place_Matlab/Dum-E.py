@@ -3,7 +3,7 @@ DUM-E - the desktop host for the shared DUM-E libraries.
 
 The heavy lifting lives in tested modules:
 
-    mind/mind.py                 command parsing, state files, local model
+    mind/mind.py                 parser/resolver, Ollama agent fallback, state files
     movements/robot_arm.py       kinematics, animation and the 3D renderer
     keyboard_control/            continuous keyboard jogging
     gui/view_limits.py           origin-centred zoom/grid view boxes
@@ -14,8 +14,8 @@ and XYZ inputs, Keyboard jogging, a ball Pick & place mode, and a single shared
 3D canvas.  It keeps thin adapters for the original single-file API so existing
 launchers and tests keep working.
 
-Everything shares ONE angle contract, the one the trained model was fitted
-against and that ``robot_state.json`` already stores:
+Everything shares ONE angle contract, the one every tool validates and that
+``robot_state.json`` already stores:
 
     base  -180 .. 180   yaw about +Z, 0 = +X, 90 = +Y, +/-180 = -X
     joint1   0 .. 180   shoulder angle: 0/180 horizontal, 90 straight up
@@ -50,11 +50,11 @@ from typing import Any, Optional
 
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parents[1]
-SHARED_MIND_DIR = PROJECT_DIR / "mind"
-if str(SHARED_MIND_DIR) not in sys.path:
-    sys.path.insert(0, str(SHARED_MIND_DIR))
-if str(PROJECT_DIR) not in sys.path:
-    sys.path.append(str(PROJECT_DIR))
+# Put the project root ahead of its mind/ folder so ``import mind`` resolves
+# to the package (with mind.agent and mind.tools), not to mind/mind.py alone.
+if str(PROJECT_DIR) in sys.path:
+    sys.path.remove(str(PROJECT_DIR))
+sys.path.insert(0, str(PROJECT_DIR))
 
 from core.robot_contract import JOINT_LIMITS
 from gui.view_limits import (
@@ -79,7 +79,7 @@ for _directory in (
     if str(_directory) not in sys.path:
         sys.path.append(str(_directory))
 
-import mind as brain  # noqa: E402
+from mind import mind as brain  # noqa: E402
 import robot_arm as ra  # noqa: E402
 import keyboard_control as kc  # noqa: E402
 from keyboard_gui_support import (  # noqa: E402
@@ -148,7 +148,6 @@ DEFAULT_STATE = brain.DEFAULT_STATE
 HELP_TEXT = brain.HELP_TEXT
 JOINT_RANGES = brain.JOINT_RANGES
 MOVE_ACTIONS = brain.MOVE_ACTIONS
-MODEL_PATH = brain.MODEL_PATH
 build_local_command = brain.build_local_command
 is_valid_command = brain.is_valid_command
 
@@ -230,10 +229,9 @@ def save_command(command: dict) -> None:
     brain.save_command(command, COMMAND_FILE, STATE_FILE)
 
 
-# The model prompt, parsing and validation all live in mind/mind.py.  These two
-# names stay here because the GUI worker thread and older scripts import them.
-_load_model = brain._load_model
-ask_model = brain._ask_model
+# The parser and agent live in mind/mind.py. The GUI worker uses this adapter so
+# the rest of the app keeps receiving one validated command dict.
+ask_model = brain.ask_agent_command
 
 
 # =====================================================================
@@ -1397,7 +1395,7 @@ def main(config: ra.RobotConfig = CONFIG) -> None:
     matplotlib.use("TkAgg")
 
     state = ensure_state_file()
-    print(f"Dum-E ready. Model: {MODEL_PATH.name}")
+    print("Dum-E ready. Brain: local parser + Ollama tool agent.")
     print(f"Remembered pose: {json.dumps(state, separators=(',', ':'))}")
     print("Type 'help' in the Command tab for what Dum-E understands.")
 

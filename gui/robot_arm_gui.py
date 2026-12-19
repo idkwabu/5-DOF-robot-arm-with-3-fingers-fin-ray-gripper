@@ -77,8 +77,7 @@ from gui.view_limits import (
     ZOOM_IN_FACTOR,
     ZOOM_OUT_FACTOR,
     origin_centered_limits,  # re-exported for tests and older callers
-    # re-exported for tests and older callers
-    # re-exported for tests and older callers
+    span,  # re-exported for tests and older callers
 )
 
 import matplotlib

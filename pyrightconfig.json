@@ -30,6 +30,8 @@
     "tests/test_robot_arm.py",
     "tests/test_dume_runtime.py",
     "tests/test_resolver.py",
+    "tests/test_mind_tools.py",
+    "tests/test_agent.py",
     "tests/test_keyboard_control.py",
     "tests/test_keyboard_gui.py",
     "tests/pick_place/__init__.py",
@@ -37,11 +39,12 @@
     "tests/pick_place/pick_place_geometry_test.py",
     "tests/pick_place/pick_place_sequence_test.py",
     "tests/pick_place/pick_place_test_support.py",
+    "mind/__init__.py",
     "mind/mind.py",
-    "mind/generate_robot_dataset.py",
-    "mind/train_robot.py",
-    "mind/merge_robot.py",
-    "mind/verify_model.py",
+    "mind/agent.py",
+    "mind/tools.py",
+    "mind/ollama_client.py",
+    "mind/models/qwen3_8b.py",
     "movements/pick_place.py",
     "movements/robot_arm.py",
     "pick_place_demo/__init__.py",
@@ -50,5 +53,10 @@
     "keyboard_control/keyboard_control.py",
     "keyboard_control/keyboard_gui.py",
     "keyboard_control/keyboard_gui_support.py"
+  ],
+  "exclude": [
+    "mind/old_plan",
+    ".venv",
+    "**/__pycache__"
   ]
 }

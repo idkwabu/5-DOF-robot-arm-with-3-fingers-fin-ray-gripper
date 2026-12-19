@@ -2,17 +2,15 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR.parent))
 from core.robot_contract import JOINT_LIMITS, normalize_gripper_value
 from core.state_io import write_json_atomic
 
-MODEL_PATH = BASE_DIR / "dum-e-qwen3-merged"
 COMMAND_FILE = BASE_DIR / "robot_command.json"
 STATE_FILE = BASE_DIR / "robot_state.json"
-PROMPT_FILE = BASE_DIR / "system_prompt.txt"
 
 DEFAULT_STATE = {
     "base": 90, "joint1": 120, "joint2": -105, "joint3": -75,
@@ -72,6 +70,13 @@ DIRECTION_MIDDLE = re.compile(
     r"\b(?:middle|center|centre|straight|halfway)\b|(?<!go )\bahead\b",
     re.IGNORECASE,
 )
+# "straight up/down" intensifies a vertical move; it does not mean "middle".
+STRAIGHT_VERTICAL = re.compile(
+    r"\bstraight\s+(up|upward|down|downward|above|below)\b",
+    re.IGNORECASE,
+)
+GO_AHEAD_AND = re.compile(r"\bgo\s+ahead\s+and\b", re.IGNORECASE)
+RIGHT_NOW = re.compile(r"\bright\s+now\b", re.IGNORECASE)
 # An intensifier counts as "hard" only when it modifies a horizontal turn.
 # HARD_NEAR keeps the side in the capture group, so "turn hard right" can
 # never be labelled from a stray "left" elsewhere in the sentence. The
@@ -86,7 +91,7 @@ HARD_NEAR = re.compile(
 HARD_ANYWHERE = re.compile(r"\b(?:all\s+the\s+way|as\s+far\s+as)\b", re.IGNORECASE)
 # Words allowed to surround a hard direction when that direction is the entire
 # instruction. Anything outside this set means the sentence is about something
-# else, so it belongs to the model.
+# else, so it belongs to the agent.
 HARD_BARE_FILLER = frozenset({
     "a", "an", "the", "to", "toward", "towards", "as", "far", "all", "way",
     "you", "can", "could", "please", "and", "it", "its", "arm", "robot",
@@ -95,10 +100,10 @@ HARD_BARE_FILLER = frozenset({
     "go", "swing", "swivel", "rotate", "spin", "just", "now", "then",
 })
 # Same idea for a middle word used on its own. "middle" names no turn verb, so
-# without this it reaches the model, which was never trained on the bare form
-# and falls back to help -- moving every joint instead of just the base. The
-# middle words have to be listed here too, or the all() check below rejects the
-# bare word itself. "go ahead" is deliberately not reachable: the lookbehind in
+# without this it reaches the agent, which has no preset for that bare form and
+# would have to infer intent from what is really a direct command. The middle
+# words have to be listed here too, or the all() check below rejects the bare
+# word itself. "go ahead" is deliberately not reachable: the lookbehind in
 # DIRECTION_MIDDLE already keeps that phrase out.
 MIDDLE_BARE_FILLER = frozenset({
     "middle", "center", "centre", "straight", "halfway", "ahead",
@@ -132,9 +137,9 @@ STOP_PHRASES = frozenset({
 })
 STOP_NEGATED = re.compile(r"\b(?:don'?t|do not|never|no need to)\s+stop\b", re.IGNORECASE)
 # Home, status and help are answered from these words alone, so the obvious
-# ones never pay for loading the model. "stop" is not here on purpose: it has
-# its own phrase table with negation handling. Anything unmatched still falls
-# through to the model, so these rules only ever remove work, never add risk.
+# ones never start Ollama. "stop" is not here on purpose: it has its own phrase
+# table with negation handling. Anything unmatched still falls through to the
+# agent, so these rules only ever remove work, never add risk.
 CONTROL_PATTERNS = (
     ("home", re.compile(
         r"\bhome\b(?!\s+(?:depot|brew|town|body|page|room|side|run|bound))"
@@ -246,36 +251,6 @@ def _words_to_digits(text: str) -> str:
 
 def _normalize_prompt(prompt: str) -> str:
     return _words_to_digits(_normalize_joint_words(prompt))
-
-
-SYSTEM_PROMPT = PROMPT_FILE.read_text(encoding="utf-8").strip()
-
-MODEL = None
-TOKENIZER = None
-
-
-def _load_model():
-    global MODEL, TOKENIZER
-    if MODEL is not None:
-        return MODEL, TOKENIZER
-    import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-
-    quantization = BitsAndBytesConfig(
-        load_in_8bit=True,
-        bnb_8bit_compute_dtype=torch.bfloat16,
-    )
-    model = AutoModelForCausalLM.from_pretrained(
-        str(MODEL_PATH),
-        quantization_config=quantization,
-        device_map="auto",
-        local_files_only=True,
-    )
-    tokenizer = AutoTokenizer.from_pretrained(str(MODEL_PATH), local_files_only=True)
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.eos_token
-    MODEL, TOKENIZER = model, tokenizer
-    return MODEL, TOKENIZER
 
 
 def _is_number(value) -> bool:
@@ -468,35 +443,6 @@ def is_valid_command(command: object) -> bool:
     return True
 
 
-def _iter_json_objects(text: str):
-    decoder = json.JSONDecoder()
-    index = 0
-    text = text.strip()
-    while index < len(text):
-        while index < len(text) and text[index] != "{":
-            index += 1
-        if index >= len(text):
-            return
-        try:
-            obj, end = decoder.raw_decode(text[index:])
-        except json.JSONDecodeError:
-            index += 1
-            continue
-        yield obj
-        index += end
-
-
-def parse_intent(raw: str) -> tuple[str, str] | None:
-    for candidate in _iter_json_objects(raw):
-        if not isinstance(candidate, dict):
-            continue
-        action = candidate.get("action")
-        direction = candidate.get("direction", "default")
-        if action in ALL_ACTIONS and direction in ALL_DIRECTION_VALUES:
-            return action, direction
-    return None
-
-
 def is_stop_request(prompt: str) -> bool:
     text = " ".join(prompt.lower().replace("!", " ").replace(".", " ").split())
     if STOP_NEGATED.search(text):
@@ -505,11 +451,11 @@ def is_stop_request(prompt: str) -> bool:
 
 
 def control_command(prompt: str) -> str | None:
-    """The control action this prompt plainly asks for, or None to ask the model.
+    """The control action this prompt plainly asks for, or None to ask the agent.
 
     Only the four control actions are ever returned, and only when a keyword
     says so outright. A negated request such as "don't go home yet" returns
-    None on purpose, so it reaches the model instead of moving the arm.
+    None on purpose, so it reaches the agent instead of moving the arm.
     """
     if CONTROL_NEGATED.search(prompt):
         return None
@@ -527,7 +473,22 @@ def _implied_vertical(prompt: str) -> str | None:
     return None
 
 
+def _direction_text(prompt: str) -> str:
+    """Remove filler that masquerades as a direction before detection.
+
+    "go ahead and" is a polite preamble, not a "go" direction verb, and a bare
+    "right now" names a time, not a turn. Both must stop the parser from moving
+    the arm when the sentence is really a question. A real direction verb keeps
+    "right now" meaningful ("turn right now" stays a turn).
+    """
+    text = GO_AHEAD_AND.sub(" ", prompt)
+    if not _has_direction_verb(text):
+        text = RIGHT_NOW.sub(" ", text)
+    return STRAIGHT_VERTICAL.sub(r"\1", text)
+
+
 def detect_direction(prompt: str) -> str | None:
+    prompt = _direction_text(prompt)
     seen = {name: bool(regex.search(prompt)) for name, regex in DIRECTION_RE.items()}
     horizontal = "left" if seen["left"] and not seen["right"] else (
         "right" if seen["right"] and not seen["left"] else None
@@ -537,7 +498,7 @@ def detect_direction(prompt: str) -> str | None:
     # instruction itself: "center of gravity" and "replace the middle gearbox"
     # name something other than a pose, and a middle word sitting beside a real
     # left or right is genuinely ambiguous, so in both cases the middle word is
-    # ignored here and the prompt is left for the model.
+    # ignored here and the prompt is left for the agent.
     if (
         horizontal is None
         and DIRECTION_MIDDLE.search(prompt)
@@ -580,11 +541,10 @@ def _is_bare_middle(prompt: str) -> bool:
     """True when a middle word is the whole instruction, with no turn verb.
 
     "middle" and "center" name no verb, so without this they would reach the
-    model, which has no bare-middle training row and answers "did not return an
-    action and a direction", falling back to help and moving every joint.
-    Content words beyond the middle word mean the sentence is about something
-    else -- "center of gravity" is physics, "replace the middle gearbox" is
-    maintenance -- so that still goes to the model.
+    agent even though the base-only preset is a direct local command. Content
+    words beyond the middle word mean the sentence is about something else --
+    "center of gravity" is physics, "replace the middle gearbox" is maintenance
+    -- so that still goes to the agent.
     """
     if not DIRECTION_MIDDLE.search(prompt):
         return False
@@ -689,20 +649,21 @@ def build_local_command(prompt: str) -> dict | None:
     overrides = local_overrides(prompt)
     vertical = any(joint in overrides for joint in VERTICAL_JOINTS)
 
+    text = _direction_text(prompt)
     bare_direction = (
         direction is not None
-        and not _has_direction_verb(prompt)
-        and _is_bare_direction(prompt)
+        and not _has_direction_verb(text)
+        and _is_bare_direction(text)
     )
 
     if direction is not None and (
-        _has_direction_verb(prompt)
+        _has_direction_verb(text)
         or bare_direction
     ):
         # A middle word beside a real left or right is ambiguous -- "turn left to
-        # the middle" names two different targets -- so the model decides. A
+        # the middle" names two different targets -- so the agent decides. A
         # middle word that produced the direction itself is not a conflict.
-        if DIRECTION_MIDDLE.search(prompt) and direction not in MIDDLE_DIRECTIONS:
+        if DIRECTION_MIDDLE.search(text) and direction not in MIDDLE_DIRECTIONS:
             return None
         if direction in {"left", "right", "hard-left", "hard-right", "middle"}:
             action = "turn"
@@ -719,7 +680,7 @@ def build_local_command(prompt: str) -> dict | None:
     # The control words are tried last, so a prompt that also carries a real
     # direction or a number still moves: "help me turn left" is a turn, not a
     # help request. Reaching here means nothing moved, so a bare control word
-    # is the whole intent and the model is not needed to hear it.
+    # is the whole intent and the agent is not needed to hear it.
     control = control_command(prompt)
     if control is not None:
         return resolve_command(control)
@@ -728,6 +689,7 @@ def build_local_command(prompt: str) -> dict | None:
 
 
 def ask_bot(prompt: str) -> None:
+    """Resolve a command locally, then fall back to the Ollama tool agent."""
     local_command = build_local_command(prompt)
     if local_command is not None:
         _emit(local_command)
@@ -735,7 +697,12 @@ def ask_bot(prompt: str) -> None:
 
     print("Dum-E is thinking...")
     try:
-        command = _ask_model(prompt)
+        from mind import agent
+
+        result = agent.run_agent(prompt)
+        if result.text:
+            print(f"Dum-E: {result.text}")
+        command = result.command if result.command is not None else resolve_command("help")
     except Exception as exc:
         print(f"Dum-E: I hit an error: {exc}")
         print("Falling back to help.")
@@ -743,41 +710,26 @@ def ask_bot(prompt: str) -> None:
     _emit(command)
 
 
-def _ask_model(prompt: str) -> dict:
-    import torch
+def ask_agent_command(prompt: str) -> dict:
+    """Return one validated command from the agent, for the GUI worker thread.
 
-    model, tokenizer = _load_model()
-    if model is None or tokenizer is None:
-        raise RuntimeError("The local model failed to load.")
-    prompt_text = tokenizer.apply_chat_template(
-        [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-        tokenize=False,
-        add_generation_prompt=True,
-        enable_thinking=False,
-    )
-    inputs = tokenizer(prompt_text, return_tensors="pt").to(model.device)
-    with torch.no_grad():
-        outputs = cast(Any, model).generate(
-            **inputs,
-            max_new_tokens=64,
-            do_sample=False,
-            pad_token_id=tokenizer.eos_token_id,
-            eos_token_id=tokenizer.eos_token_id,
-        )
-    raw = tokenizer.decode(
-        outputs[0][len(inputs.input_ids[0]):], skip_special_tokens=True
-    ).strip()
+    The deterministic parser is tried first so known commands never start
+    Ollama. On agent failure the arm is left unchanged via the help command.
+    """
+    local_command = build_local_command(prompt)
+    if local_command is not None:
+        return local_command
+    try:
+        from mind import agent
 
-    intent = parse_intent(raw)
-    if intent is None:
-        raise ValueError("the model did not return an action and a direction")
-
-    action, direction = intent
-    overrides = local_overrides(prompt)
-    command = resolve_command(coerce_action(action, overrides), direction, overrides)
-    if not is_valid_command(command):
-        raise ValueError("the model returned an invalid robot command")
-    return command
+        result = agent.run_agent(prompt)
+        if result.text:
+            print(f"Dum-E: {result.text}")
+        if result.command is not None:
+            return result.command
+    except Exception as exc:
+        print(f"Dum-E: I hit an error: {exc}")
+    return resolve_command("help")
 
 
 def main() -> None:
@@ -786,7 +738,7 @@ def main() -> None:
         if callable(reconfigure):
             reconfigure(encoding="utf-8", errors="replace")
 
-    print(f"Dum-E ready. Using model: {MODEL_PATH.name}")
+    print("Dum-E ready. Brain: local parser + Ollama tool agent.")
     print(HELP_TEXT)
     print("Type 'exit', 'quit', or 'bye' to stop.")
 

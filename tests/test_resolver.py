@@ -16,11 +16,15 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MIND_DIR = REPO_ROOT / "mind"
-for _path in (REPO_ROOT, MIND_DIR):
+for _path in (MIND_DIR, REPO_ROOT):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
+# The package form of ``mind`` must win over mind/mind.py on sys.path.
+if str(REPO_ROOT) in sys.path:
+    sys.path.remove(str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT))
 
-import mind
+from mind import mind as mind
 
 FAILURES = []
 CHECKS = 0
@@ -213,6 +217,10 @@ def test_local_parser():
         ("Move the first joint to 90 and the second to 90, fingers 25 percent open", {"action": "move", "direction": "default", "base": None, "joint1": 90, "joint2": 90, "joint3": None, "gripper": 0.75}),
         ("Move the arm to base 45, joint1 60, joint2 30, gripper 50", {"action": "move", "direction": "default", "base": 45, "joint1": 60, "joint2": 30, "joint3": None, "gripper": 0.5}),
         ("set the gripper to 0.5", {"action": "move", "direction": "default", "base": None, "joint1": None, "joint2": None, "joint3": None, "gripper": 0.5}),
+        ("move the arm straight up", {"action": "tilt", "direction": "up", "base": None, "joint1": 60, "joint2": -30, "joint3": 0, "gripper": None}),
+        ("lower it straight down", {"action": "tilt", "direction": "down", "base": None, "joint1": 60, "joint2": -90, "joint3": -60, "gripper": None}),
+        ("move straight to the middle", {"action": "turn", "direction": "middle", "base": 90, "joint1": None, "joint2": None, "joint3": None, "gripper": None}),
+        ("turn right now", {"action": "turn", "direction": "right", "base": 45, "joint1": None, "joint2": None, "joint3": None, "gripper": None}),
     ]
     for prompt, expected in cases:
         command = mind.build_local_command(prompt)
@@ -233,7 +241,9 @@ def test_local_parser():
               None if command is None else command["action"], action)
     for prompt in ("someone told me ten things", "one moment please", "hello there",
                    "don't stop", "do not stop moving",
-                   "don't go home yet", "never go home"):
+                   "don't go home yet", "never go home",
+                   "What are you doing right now?",
+                   "Go ahead and What are you doing right now?"):
         check(f"ambiguous request defers to the model: {prompt!r}", mind.build_local_command(prompt), None)
 
 
@@ -436,14 +446,16 @@ def test_middle_compound_directions():
         check_true(f"a content word is not filler: {word!r}", word not in mind.MIDDLE_BARE_FILLER)
 
 
-def test_intent_parsing():
-    check("plain intent", mind.parse_intent('{"action":"tilt","direction":"down"}'), ("tilt", "down"))
-    check("spaced intent", mind.parse_intent('{"action": "move", "direction": "up-left"}'), ("move", "up-left"))
-    check("intent after a thinking preamble", mind.parse_intent('<think>hmm</think>\n{"action":"turn","direction":"left"}'), ("turn", "left"))
-    check("intent without a direction defaults", mind.parse_intent('{"action":"home"}'), ("home", "default"))
-    check("prose is not an intent", mind.parse_intent("I cannot do that."), None)
-    check("an unknown action is not an intent", mind.parse_intent('{"action":"fly","direction":"up"}'), None)
-    check("an unknown direction is not an intent", mind.parse_intent('{"action":"move","direction":"sideways"}'), None)
+def test_agent_prompt_contract():
+    """The Ollama agent prompt exists and carries the one-motion safety rule."""
+    from mind import agent
+
+    check_true("agent prompt limits motions to one per reply",
+               "ONE motion tool" in agent.SYSTEM_PROMPT)
+    check_true("agent prompt explains degrees",
+               "degrees" in agent.SYSTEM_PROMPT.lower())
+    check_true("agent prompt names the world frame",
+               "+X front" in agent.SYSTEM_PROMPT)
 
 
 def test_state_handling():
@@ -647,21 +659,21 @@ def test_the_first_command_starts_from_home():
             mind.STATE_FILE, mind.COMMAND_FILE = original_state, original_command
 
 
-def test_control_commands_never_reach_the_model():
-    """The whole point of the control words: no weights, no latency."""
+def test_control_commands_never_reach_the_agent():
+    """The whole point of the control words: no Ollama call, no model latency."""
+    from mind import agent
+
     with tempfile.TemporaryDirectory() as tmp:
         original_state = mind.STATE_FILE
         original_command = mind.COMMAND_FILE
-        original_load = mind._load_model
-        original_ask = mind._ask_model
+        original_run = agent.run_agent
         mind.STATE_FILE = Path(tmp) / "robot_state.json"
         mind.COMMAND_FILE = Path(tmp) / "robot_command.json"
 
         def forbidden(*args, **kwargs):
-            raise AssertionError("the model was loaded for a control command")
+            raise AssertionError("the agent was called for a control command")
 
-        mind._load_model = forbidden
-        mind._ask_model = forbidden
+        agent.run_agent = forbidden
         try:
             for prompt in ("go home", "home", "status", "where are you", "help",
                            "what can you do", "list your commands", "stop", "freeze",
@@ -669,10 +681,10 @@ def test_control_commands_never_reach_the_model():
                 with contextlib.redirect_stdout(io.StringIO()):
                     mind.ask_bot(prompt)
                 written = json.loads(mind.COMMAND_FILE.read_text(encoding="utf-8"))
-                check_true(f"no model for {prompt!r}", written is not None)
+                check_true(f"no agent for {prompt!r}", written is not None)
                 check_true(f"no null on disk after {prompt!r}",
                            all(written[j] is not None for j in mind.ALL_JOINTS))
-            # and a movement command is still handled without the model too
+            # and a movement command is still handled without the agent too
             with contextlib.redirect_stdout(io.StringIO()):
                 mind.ask_bot("turn left")
             check_true("a movement command still writes a full pose",
@@ -680,7 +692,7 @@ def test_control_commands_never_reach_the_model():
                            for j in mind.ALL_JOINTS))
         finally:
             mind.STATE_FILE, mind.COMMAND_FILE = original_state, original_command
-            mind._load_model, mind._ask_model = original_load, original_ask
+            agent.run_agent = original_run
 
 
 # Phrasings written after the control words were frozen, and deliberately kept

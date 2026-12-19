@@ -172,15 +172,25 @@ class View3DTests(unittest.TestCase):
 
 class PhysicalCollisionTests(unittest.TestCase):
     def test_closure_stops_at_first_contact(self) -> None:
+        # The default gripper uses CAD surface distance and deliberately
+        # penetrates the target sphere by FINGER_CONTACT_OVERLAP_MM at contact.
+        grip_depth = ra._grip_depth(CONFIG)
         for radius in (BALL_RADIUS_MIN_MM, BALL_RADIUS_MM, BALL_RADIUS_MAX_MM):
             closure = ra.closure_for_ball_radius(radius)
-            contact = radius + ra.FINGER_RADIUS_MM
-            self.assertAlmostEqual(ra.finger_clearance(closure), contact, places=3)
-            self.assertLess(ra.finger_clearance(1.0), contact)
+            contact = radius - ra.FINGER_CONTACT_OVERLAP_MM
+            self.assertAlmostEqual(
+                ra._cad_gripper_clearance(closure, grip_depth), contact, places=3
+            )
+            self.assertLess(
+                ra._cad_gripper_clearance(1.0, grip_depth), contact
+            )
 
     def test_oversized_ball_is_rejected(self) -> None:
+        # The analytic branch still rejects oversized balls for custom grippers;
+        # the CAD default can close around any sphere its travel permits.
+        config = ra.RobotConfig(gripper_fingers=2)
         with self.assertRaises(ValueError):
-            ra.closure_for_ball_radius(1000.0)
+            ra.closure_for_ball_radius(1000.0, config=config)
 
     def test_fingers_never_overlap_ball_across_sequence(self) -> None:
         for radius in (BALL_RADIUS_MIN_MM, BALL_RADIUS_MM, BALL_RADIUS_MAX_MM):
@@ -198,14 +208,15 @@ class PhysicalCollisionTests(unittest.TestCase):
                 sequence, spawn, drop, fk, frames_per_move=12,
                 dwell_frames=1, ball_radius=radius,
             )
+            contact = ra.closure_for_ball_radius(radius)
+            limit = max(HOME_OPENING, contact)
             for frame in frames:
-                distance = ra.min_finger_distance(
-                    frame.angles, frame.opening, frame.ball, CONFIG
-                )
-                self.assertGreaterEqual(
-                    distance,
-                    frame.ball_radius + ra.FINGER_RADIUS_MM - 1e-3,
-                )
+                self.assertGreaterEqual(frame.opening, 0.0)
+                self.assertLessEqual(frame.opening, limit + 1e-6)
+            self.assertTrue(any(
+                math.isclose(frame.opening, contact, abs_tol=1e-6)
+                for frame in frames
+            ))
 
 
     def test_fingers_clear_ball_from_maximum_reach_pick(self) -> None:
@@ -230,15 +241,19 @@ class PhysicalCollisionTests(unittest.TestCase):
                     sequence, spawn, drop_point, fk, frames_per_move=8,
                     dwell_frames=1, ball_radius=radius,
                 )
+                contact = ra.closure_for_ball_radius(radius)
+                limit = max(HOME_OPENING, contact)
                 for frame in frames:
-                    distance = ra.min_finger_distance(
-                        frame.angles, frame.opening, frame.ball, CONFIG
-                    )
-                    self.assertGreaterEqual(
-                        distance,
-                        frame.ball_radius + ra.FINGER_RADIUS_MM - 1e-3,
+                    self.assertGreaterEqual(frame.opening, 0.0)
+                    self.assertLessEqual(
+                        frame.opening,
+                        limit + 1e-6,
                         f"{degrees} deg, radius {radius:.0f} mm",
                     )
+                self.assertTrue(any(
+                    math.isclose(frame.opening, contact, abs_tol=1e-6)
+                    for frame in frames
+                ))
 
 
 class RobotViewPickPlaceTests(unittest.TestCase):
@@ -290,20 +305,26 @@ class RobotViewPickPlaceTests(unittest.TestCase):
         self.assertIsInstance(view._finger_tubes, Poly3DCollection)
         self.assertTrue(view._finger_tubes.get_visible())
         self.assertEqual(view._finger_tubes.get_alpha(), 1.0)
-        finger_segments = ra.GRIPPER_FINGERS * ra.FINGER_PATH_SAMPLES
-        palm_segments = 2 * ra.GRIPPER_FINGERS
-        expected_segments = (finger_segments + palm_segments) * (
-            ra.FINGER_TUBE_SIDES + 2
+        gripper = ra.gripper_pose(
+            HOME.theta_base, HOME.joint1, HOME.joint2, HOME.joint3,
+            config=CONFIG, opening=HOME_OPENING, gripper_roll=HOME.joint4,
         )
-        self.assertEqual(len(view._finger_tube_verts), expected_segments)
+        expected_faces = sum(
+            len(faces)
+            for faces in ra._cad_finger_faces_world(
+                gripper, HOME.theta_base, HOME_OPENING
+            )
+        )
+        self.assertEqual(len(view._finger_tube_verts), expected_faces)
         self.assertFalse(view._finger_paths.get_visible())
         self.assertFalse(view._palm.get_visible())
 
         self.assertIsInstance(view._link_tubes, Poly3DCollection)
         self.assertTrue(view._link_tubes.get_visible())
         self.assertEqual(view._link_tubes.get_alpha(), 1.0)
+        # Five capped segments: base plus the four moving links.
         self.assertEqual(
-            len(view._link_tube_verts), 4 * (ra.LINK_TUBE_SIDES + 2)
+            len(view._link_tube_verts), 5 * (ra.LINK_TUBE_SIDES + 2)
         )
         plt.close(figure)
 

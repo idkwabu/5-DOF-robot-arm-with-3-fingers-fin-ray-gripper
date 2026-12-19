@@ -148,8 +148,9 @@ class RobotArmFacadeTests(unittest.TestCase):
         self.assertIsInstance(view._link_tubes, Poly3DCollection)
         self.assertTrue(view._link_tubes.get_visible())
         self.assertEqual(view._link_tubes.get_alpha(), 1.0)
+        # Five capped segments: base plus the four moving links.
         self.assertEqual(
-            len(view._link_tube_verts), 4 * (ra.LINK_TUBE_SIDES + 2)
+            len(view._link_tube_verts), 5 * (ra.LINK_TUBE_SIDES + 2)
         )
         self.assertFalse(view._chain.get_visible())
         plt.close(figure)
@@ -298,27 +299,36 @@ class RobotArmFacadeTests(unittest.TestCase):
             target.theta_base, target.joint1, target.joint2, target.joint3, roll
         )
 
-        self.assertEqual(ra.world_aligned_roll(home, home_angles=home), 0.0)
+        self.assertAlmostEqual(ra.world_aligned_roll(home, home_angles=home), 0.0)
         self.assertNotAlmostEqual(roll, 0.0, places=3)
 
-        def finger_directions(angles):
-            pose = ra.gripper_pose(
-                angles.theta_base, angles.joint1, angles.joint2,
-                angles.joint3, opening=0.0, gripper_roll=angles.joint4,
-            )
-            base = pose.gripper_mount.coords()
-            directions = []
-            for path in pose.finger_paths:
-                point = path[0].coords()
-                vector = tuple(point[i] - base[i] for i in range(3))
-                length = math.sqrt(sum(value * value for value in vector))
-                directions.append(tuple(value / length for value in vector))
-            return directions
+        def unit(vector):
+            length = math.sqrt(sum(value * value for value in vector))
+            return tuple(value / length for value in vector)
 
-        home_direction = finger_directions(home)[0]
+        def projected_finger_direction(angles, axis):
+            direction = ra._finger_zero_direction(angles)
+            dot = sum(value * axis[i] for i, value in enumerate(direction))
+            return unit(tuple(
+                value - dot * axis[i] for i, value in enumerate(direction)
+            ))
+
+        # world_aligned_roll aligns a finger with the home reference projected
+        # onto the target's tool plane, not with home's raw 3D finger direction.
+        target_pose = ra.gripper_pose(
+            target.theta_base, target.joint1, target.joint2, target.joint3,
+            opening=0.0, gripper_roll=0.0,
+        )
+        reference = projected_finger_direction(home, target_pose.axis)
         alignments = [
-            sum(a * b for a, b in zip(home_direction, direction))
-            for direction in finger_directions(rolled)
+            sum(a * b for a, b in zip(reference, projected_finger_direction(
+                ra.JointAngles(
+                    target.theta_base, target.joint1, target.joint2,
+                    target.joint3, roll + index * 120.0,
+                ),
+                target_pose.axis,
+            )))
+            for index in range(3)
         ]
         self.assertGreater(max(alignments), 0.99)
 
@@ -767,6 +777,7 @@ class RobotArmGuiTests(unittest.TestCase):
             _anim_target=None,
             _anim_limits=None,
             _draw=lambda *args: drawn.append(args),
+            _publish_live_animation_pose=lambda *args: None,
             root=SimpleNamespace(after=lambda delay, callback: delays.append(delay) or "new"),
             viz_anim_btn=SimpleNamespace(configure=lambda **kwargs: None),
             viz_plot_btn=SimpleNamespace(configure=lambda **kwargs: None),
@@ -796,6 +807,7 @@ class RobotArmGuiTests(unittest.TestCase):
             _anim_target=None,
             _anim_limits=None,
             _draw=lambda *args: drawn.append(args),
+            _publish_live_animation_pose=lambda *args: None,
             root=SimpleNamespace(after=lambda delay, callback: self.fail("no more frames")),
             viz_anim_btn=SimpleNamespace(configure=lambda **kwargs: None),
             viz_plot_btn=SimpleNamespace(configure=lambda **kwargs: None),

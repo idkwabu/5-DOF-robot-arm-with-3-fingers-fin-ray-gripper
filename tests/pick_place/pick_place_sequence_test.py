@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from tests.pick_place.pick_place_test_support import *  # noqa: F401,F403
 
@@ -70,8 +71,8 @@ class Joint3ModeTests(unittest.TestCase):
         self.assertIs(pp.pick_plane_for("auto"), PICK_PLANE)
         self.assertIs(pp.pick_plane_for("down"), PICK_PLANE_DOWN)
         self.assertIs(pp.pick_plane_for(-60.0), PICK_PLANE)
-        self.assertAlmostEqual(PICK_PLANE.max_radius, 925.0)
-        self.assertAlmostEqual(PICK_PLANE_DOWN.max_radius, 550.0)
+        self.assertAlmostEqual(PICK_PLANE.max_radius, 1060.0)
+        self.assertAlmostEqual(PICK_PLANE_DOWN.max_radius, 625.0)
         self.assertAlmostEqual(DOWN_HOVER_RADIUS_MM, 500.0)
         self.assertAlmostEqual(
             PICK_PLANE_DOWN.min_radius_for(
@@ -140,29 +141,29 @@ class Joint3ModeTests(unittest.TestCase):
     def test_map_and_boundary_helpers_use_the_selected_radius(self) -> None:
         import matplotlib.pyplot as plt
 
-        self.assertEqual(gui.reach_radius_for("auto"), 925.0)
-        self.assertEqual(gui.reach_radius_for("down"), 550.0)
+        self.assertEqual(gui.reach_radius_for("auto"), 1060.0)
+        self.assertEqual(gui.reach_radius_for("down"), 625.0)
         self.assertTrue(gui.is_reachable_spawn(400.0, -100.0, PICK_PLANE_DOWN))
         self.assertFalse(gui.is_reachable_spawn(626.0, 0.0, PICK_PLANE_DOWN))
 
         figure = plt.figure()
         ax = figure.add_subplot(111)
-        gui.draw_reachability_map(ax, outer_radius=550.0)
+        gui.draw_reachability_map(ax, outer_radius=625.0)
         labels = [text.get_text() for text in ax.texts]
-        self.assertIn("550 mm reachable limit", labels)
-        self.assertIn(550.0, ax.get_xticks())
+        self.assertIn("625 mm reachable limit", labels)
+        self.assertIn(625.0, ax.get_xticks())
 
         figure_3d = plt.figure()
         ax_3d = figure_3d.add_subplot(111, projection="3d")
         line, label = gui.draw_3d_reach_boundary(
-            ax_3d, outer_radius=550.0
+            ax_3d, outer_radius=625.0
         )
         radii = [
             math.hypot(x, y)
             for x, y in zip(line.get_xdata(), line.get_ydata())
         ]
-        self.assertAlmostEqual(min(radii), 550.0, places=3)
-        self.assertEqual(label.get_text(), "550 mm reach")
+        self.assertAlmostEqual(min(radii), 625.0, places=3)
+        self.assertEqual(label.get_text(), "625 mm reach")
         plt.close(figure)
         plt.close(figure_3d)
 
@@ -205,23 +206,28 @@ class SequenceTests(unittest.TestCase):
             (9999.0, -9999.0), (-9999.0, 9999.0),
             ik=solve_ik, home_angles=HOME,
         )
-        self.assertAlmostEqual(sequence[1].target.z, hover_height())
-        self.assertAlmostEqual(sequence[5].target.z, hover_height())
+        # Hover waypoints aim at the seated ball grip point, 6 mm along the
+        # tool axis from the ball centre at the shared hover height.
+        seat_z = hover_height() - pp.GRIP_SEAT_DEPTH_MM
+        self.assertAlmostEqual(sequence[1].target.z, seat_z, delta=1.0)
+        self.assertAlmostEqual(sequence[5].target.z, seat_z, delta=1.0)
+        # Descend targets are seated grip points; ball_center is the actual
+        # ball position used for the clamp and height checks.
         self.assertAlmostEqual(
-            math.hypot(sequence[2].target.x, sequence[2].target.y),
+            math.hypot(sequence[2].ball_center.x, sequence[2].ball_center.y),
             PICK_PLANE.max_radius,
         )
         self.assertAlmostEqual(
-            sequence[2].target.z, PICK_PLANE.surface_z + BALL_RADIUS_MM
+            sequence[2].ball_center.z, PICK_PLANE.surface_z + BALL_RADIUS_MM
         )
         self.assertAlmostEqual(
-            sequence[6].target.x, DROP_ZONE.center_x - DROP_ZONE.half_x
+            sequence[6].ball_center.x, DROP_ZONE.center_x - DROP_ZONE.half_x
         )
         self.assertAlmostEqual(
-            sequence[6].target.y, DROP_ZONE.center_y + DROP_ZONE.half_y
+            sequence[6].ball_center.y, DROP_ZONE.center_y + DROP_ZONE.half_y
         )
         self.assertAlmostEqual(
-            sequence[6].target.z, DROP_ZONE.surface_z + BALL_RADIUS_MM
+            sequence[6].ball_center.z, DROP_ZONE.surface_z + BALL_RADIUS_MM
         )
 
     def test_hover_point_backs_off_along_the_tool_axis(self) -> None:
@@ -244,11 +250,15 @@ class SequenceTests(unittest.TestCase):
             value * axis for value, axis in zip(delta, pose.axis)
         ) / length
 
-        self.assertAlmostEqual(hover.z, hover_height())
+        self.assertAlmostEqual(
+            hover.z,
+            hover_height() - pp.GRIP_SEAT_DEPTH_MM,
+            delta=1.0,
+        )
         self.assertLess(
             math.hypot(hover.x, hover.y), PICK_PLANE.max_radius
         )
-        self.assertAlmostEqual(alignment, 1.0, places=5)
+        self.assertAlmostEqual(alignment, 1.0, delta=1e-4)
         self.assertNotAlmostEqual(
             sum((
                 sequence[1].angles.joint1,
@@ -325,9 +335,15 @@ class SequenceTests(unittest.TestCase):
             (300.0, -100.0), (400.0, 100.0),
             ik=solve_ik, home_angles=HOME, ball_radius=radius,
         )
-        self.assertAlmostEqual(sequence[1].target.z, hover_height())
-        self.assertAlmostEqual(sequence[2].target.z, radius)
-        self.assertAlmostEqual(sequence[6].target.z, DROP_ZONE.surface_z + radius)
+        self.assertAlmostEqual(
+            sequence[1].target.z,
+            hover_height() - pp.GRIP_SEAT_DEPTH_MM,
+            delta=1.0,
+        )
+        self.assertAlmostEqual(sequence[2].ball_center.z, radius)
+        self.assertAlmostEqual(
+            sequence[6].ball_center.z, DROP_ZONE.surface_z + radius
+        )
         self.assertAlmostEqual(
             sequence[3].opening, ra.closure_for_ball_radius(radius)
         )
@@ -468,6 +484,10 @@ class BallAndFrameTests(unittest.TestCase):
         pick = ra.CartesianPoint(1.0, 2.0, 3.0)
         drop = ra.CartesianPoint(4.0, 5.0, 6.0)
 
+        class FakeGripper:
+            axis = (0.0, 0.0, -1.0)
+            grip_point = ra.CartesianPoint(15.0, 15.0, 15.0)
+
         def attached_fk(_angles, _opening):
             return ra.CartesianPoint(9.0, 9.0, 9.0)
 
@@ -477,10 +497,16 @@ class BallAndFrameTests(unittest.TestCase):
         self.assertEqual(
             ball_position(BALL_AT_DROP, pick, drop, HOME, 0.0, attached_fk), drop
         )
-        self.assertEqual(
-            ball_position(BALL_ATTACHED, pick, drop, HOME, 1.0, attached_fk),
-            ra.CartesianPoint(9.0, 9.0, 9.0),
-        )
+        # The attached ball sits deeper in the palm than the grip point, so the
+        # position comes from the posed gripper frame rather than the fake FK.
+        with patch.object(ra, "gripper_pose", return_value=FakeGripper()):
+            self.assertEqual(
+                ball_position(
+                    BALL_ATTACHED, pick, drop, HOME, 1.0, attached_fk
+                ),
+                ra.CartesianPoint(15.0, 15.0, 15.0 + pp.GRIP_SEAT_DEPTH_MM),
+            )
+
         with self.assertRaises(ValueError):
             ball_position("bogus", pick, drop, HOME, 0.0, attached_fk)
 

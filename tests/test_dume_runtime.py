@@ -23,10 +23,13 @@ from unittest.mock import Mock, patch
 
 APP_PATH = Path(__file__).resolve().parents[1] / "Dum-E.py"
 REPO_ROOT = APP_PATH.parent
-for _path in (REPO_ROOT, REPO_ROOT / "mind", REPO_ROOT / "movements"):
+for _path in (REPO_ROOT / "movements", REPO_ROOT / "mind", REPO_ROOT):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
-import mind as brain
+if str(REPO_ROOT) in sys.path:
+    sys.path.remove(str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT))
+from mind import mind as brain
 import robot_arm as movement_arm
 
 SPEC = importlib.util.spec_from_file_location("dume_app", APP_PATH)
@@ -770,7 +773,8 @@ class KeyboardModeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             app, draws, root_state = self.make_app(directory)
             app.keyboard_running = True
-            app.keyboard_held.add("D")
+            # In the canonical key map A increases base yaw and D decreases it.
+            app.keyboard_held.add("A")
 
             app._keyboard_tick()
 
@@ -785,7 +789,8 @@ class KeyboardModeTests(unittest.TestCase):
             app, draws, root_state = self.make_app(directory, dry_run=True)
             before = root_state.read_text(encoding="utf-8")
             app.keyboard_running = True
-            app.keyboard_held.add("D")
+            # In the canonical key map A increases base yaw and D decreases it.
+            app.keyboard_held.add("A")
 
             app._keyboard_tick()
 
