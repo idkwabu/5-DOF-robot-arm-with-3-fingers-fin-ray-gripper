@@ -5,10 +5,13 @@ The brain is a hybrid of a deterministic parser and an Ollama tool-using agent.
 ```
 prompt
   |
-  +-- build_local_command()  --> command      (fast path, no Ollama)
+  +-- build_local_command()  --> presets / explicit joint values / control
+  |                          --> 2 or 3 bare numbers: FK + IK locally
+  |                          --> command                (fast path, no Ollama)
   |
   +-- agent.run_agent()       --> tool calls  --> validated handlers
                                             --> one motion command
+                              (only after abstention; CLI/GUI show "Thinking...")
 ```
 
 ## Files
@@ -33,9 +36,33 @@ pip install ollama matplotlib numpy
 ollama pull qwen3:8b
 ```
 
-Ollama must be running (`ollama serve`). The parser path works without it. If Ollama
-or the model is missing, `ask_bot()` / `ask_agent_command()` report the exact fix and
-emit `help`, leaving the arm unchanged.
+Ollama must be running (`ollama serve`) only for the fallback path. The parser and
+local coordinate IK work without it. If Ollama or the model is missing,
+`ask_bot()` / `ask_agent_command()` report the exact fix and emit `help`, leaving the
+arm unchanged.
+
+## Coordinate commands
+
+`build_local_command()` resolves safe coordinate requests before it considers direction
+presets or joint overrides:
+
+- **3 numbers** — `go to 300 400 150` or `300,400,150` means `x=300, y=400, z=150` mm.
+- **2 numbers** — `go to 300 400` means `x=300, y=400` mm; `z` comes from the current
+  grip point calculated with FK from remembered state.
+- **Labels** — `x=300 y=400 z=200` and `move to x 300 y 0 z 200` are also local.
+- **Wrist choice** — solve with `wrist="down"` first. If that is unreachable or outside
+  joint limits, retry with `"auto"`.
+- **No guess when unsafe** — joint/gripper/roll wording keeps the existing parser path;
+  ambiguous or unsolvable coordinate text falls through to the agent.
+
+These commands use `solve_ik_limited()` and the same `resolve_command()` validator as
+every other path, so no model call is needed for ordinary Cartesian movement.
+
+## Thinking state
+
+When the parser abstains, CLI and GUI show only `Thinking...`. A successful agent
+command is applied without printing the model's explanatory text; errors and the
+no-motion `help` fallback are still reported.
 
 ## Agent loop
 
@@ -58,7 +85,7 @@ emit `help`, leaving the arm unchanged.
 | `check_reach` | no | Geometric + limit validity of an x/y/z target. |
 | `set_joint` | yes | Joint aliases (`elbow`, `j2`, `shoulder`...) and word numbers accepted. |
 | `set_gripper` | yes | Normalized closure 0..1 or legacy 0..100 opening percent. |
-| `move_to` | yes | IK for a grip-point target; `wrist` = `auto`, `down` or degrees. |
+| `move_to` | yes | IK for a grip-point target; 3 numbers map to x/y/z and 2 to x/y plus current grip Z. Prefer `wrist="down"`, then `"auto"`. |
 | `move_by` | yes | FK from current pose, world-axis offset, then IK. |
 | `home`, `stop`, `status`, `help` | yes / no | Control commands. |
 | `pick_and_place` | no | Plans ten waypoints; run them from the GUI's Pick & place mode. |
@@ -83,3 +110,5 @@ python tests/test_agent.py
 ```
 
 `tests/test_agent.py` uses a fake client, so it needs no Ollama server or model.
+`tests/test_resolver.py` includes bare 2/3-number coordinates, labeled `x/y/z`, and
+down-first/auto IK coverage (788 checks total).

@@ -739,6 +739,50 @@ NOVEL_NOT_CONTROL = (
 )
 
 
+def test_coordinate_commands():
+    start = {**mind.DEFAULT_STATE}
+    start["gripper"] = 0.0
+    mind.save_pose_state(start)
+    state = mind.load_state()
+    from movements import robot_arm as ra
+
+    grip = ra.gripper_pose(
+        state["base"], state["joint1"], state["joint2"], state["joint3"],
+        ra.DEFAULT_CONFIG, state["gripper"], state["gripper_roll"],
+    )
+
+    command = mind.build_local_command("go to 300 400 150")
+    check("3-number coordinate action", command["action"], "move")
+    check_true("3-number coordinate valid", mind.is_valid_command(command))
+    pose = ra.solve_ik_limited(300, 400, 150, config=ra.DEFAULT_CONFIG, joint2_up=True, joint3="down", opening=state["gripper"], gripper_roll=state["gripper_roll"])
+    for joint, expected in (("base", pose.theta_base), ("joint1", pose.joint1), ("joint2", pose.joint2), ("joint3", pose.joint3)):
+        check_true(f"3-number coordinate {joint}", abs(command[joint] - expected) < 1e-6)
+
+    command = mind.build_local_command("300,400")
+    check("2-number coordinate action", command["action"], "move")
+    pose2 = None
+    for mode in ("down", "auto"):
+        try:
+            pose2 = ra.solve_ik_limited(
+                300, 400, grip.grip_point.z, config=ra.DEFAULT_CONFIG,
+                joint2_up=True, joint3=mode, opening=state["gripper"],
+                gripper_roll=state["gripper_roll"],
+            )
+            break
+        except ValueError:
+            continue
+    assert pose2 is not None
+    for joint, expected in (("base", pose2.theta_base), ("joint1", pose2.joint1), ("joint2", pose2.joint2), ("joint3", pose2.joint3)):
+        check_true(f"2-number coordinate {joint}", abs(command[joint] - expected) < 1e-6)
+    check("2-number keeps gripper", command["gripper"], state["gripper"])
+
+    labeled = mind.build_local_command("move to x 300 y 0 z 200")
+    check_true("labeled xyz is parsed locally", labeled is not None and labeled["action"] == "move")
+
+    mixed = mind.build_local_command("go to 300 400 and open gripper")
+    check_true("mixed coordinate+gripper not stolen as pure coordinate", mixed is None or mixed.get("gripper") == 0.0)
+
+
 def test_novel_control_phrasings():
     for prompt, action in NOVEL_CONTROL:
         command = mind.build_local_command(prompt)

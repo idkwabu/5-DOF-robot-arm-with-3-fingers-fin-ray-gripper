@@ -587,13 +587,22 @@ Direction presets (`DIRECTION_PRESETS`) define the joint targets and also drive 
 ### 8.3 Local command construction
 
 `build_local_command(prompt)` priority:
-1. stop/control command
-2. explicit numeric overrides -> `turn` + inferred/default direction
-3. gripper-only command -> `turn`
-4. bare middle or bare direction -> movement command
-5. movement verb + direction -> `move`/`turn`/`tilt` (coerced by `coerce_action`)
+1. stop command
+2. safe bare coordinates -> local FK/IK
+3. explicit numeric overrides -> `turn` + inferred/default direction
+4. gripper-only command -> `turn`
+5. bare middle or bare direction -> movement command
+6. movement verb + direction -> `move`/`turn`/`tilt` (coerced by `coerce_action`)
+7. bare control word -> `home`/`status`/`help`
 
 `coerce_action(...)` forces `turn` when explicit numeric overrides exist.
+
+Coordinate extraction accepts exactly three numbers as `x,y,z` in mm, two numbers as
+`x,y` with `z` taken from the current grip point via FK, or explicit `x/y/z` labels.
+It rejects prompts containing joint, gripper or roll wording so those keep the older
+parser path. `solve_ik_limited()` is attempted with `joint3="down"` first and, if that
+solve fails reach or joint limits, with `joint3="auto"`. A failed coordinate solve
+abstains and leaves the request to the agent.
 
 ### 8.4 Resolution, validation, and state update
 
@@ -613,31 +622,35 @@ Direction presets (`DIRECTION_PRESETS`) define the joint targets and also drive 
 ### 8.5 Ollama tool-agent fallback
 
 `ask_bot(prompt)`:
-1. Try the local parser (`build_local_command`).
-2. If it abstains, lazily import `mind/agent.py`. Ollama is started only here, by `mind/ollama_client.py`, which also checks that `qwen3:8b` is installed.
+1. Try the local parser (`build_local_command`), including local FK/IK for safe coordinate targets.
+2. If it abstains, CLI/GUI show `Thinking...`, then lazily import `mind/agent.py`. Ollama is started only here, by `mind/ollama_client.py`, which also checks that `qwen3:8b` is installed.
 3. `agent.run_agent()` injects the system prompt and the current remembered pose, then chats with the model using the tool schemas, `think=False`, `temperature=0`, `keep_alive="10m"` and a six-step cap.
 4. Each tool call is dispatched through `tools.execute()`. Only handlers in the `mind/tools.py` allow-list can run; read-only tools are unrestricted. `set_joint`, `set_gripper`, `move_to`, `move_by`, `home` and `stop` are motions, and at most **one successful** motion is emitted per request.
 5. Motion handlers validate every argument, run deterministic FK/IK against `JOINT_LIMITS`, and build their command with `resolve_command()`. The same validator as the parser therefore applies.
-6. If no usable command is produced, or Ollama fails, the caller emits `help` and leaves the arm unchanged. The error is reported to the user rather than escaping.
+6. If a command is produced, it is applied without printing the model's normal explanatory text. If no usable command is produced, or Ollama fails, the caller emits `help` and leaves the arm unchanged. Errors and the no-motion fallback are reported to the user rather than escaping.
 
 The exposed tools are `get_state`, `describe_pose`, `check_reach`, `set_joint`, `set_gripper`, `move_to`, `move_by`, `home`, `stop`, `status`, `help` and `pick_and_place`. The model may propose angles or coordinates, but only as tool arguments; it never writes state files. `pick_and_place` plans ten waypoints only and must be run from the GUI's Pick & place mode.
 
-The deterministic parser handles common/safe commands with no network or model dependency.
+The deterministic parser handles common/safe commands and valid coordinate IK with no
+network or model dependency. Only parser abstentions enter the Ollama loop.
 
 ```mermaid
 flowchart TD
     A[Prompt] --> B[Normalize text]
-    B --> C{Stop/control?}
-    C -->|yes| D[Control command]
-    C -->|no| E[Parse explicit values / gripper / direction]
-    E --> F{Local rule can resolve?}
-    F -->|yes| G[build_local_command]
-    F -->|no| H[Ollama qwen3:8b tool loop]
-    H --> I[tools.execute\nallow-list + numeric/limit/reach validation]
-    I --> J[resolve_command]
-    G --> J
-    D --> J
-    J --> K[save_state + save_command]
+    B --> C{Stop?}
+    C -->|yes| D[Stop command]
+    C -->|no| E{Safe 2/3-number coordinates?}
+    E -->|yes| F[FK + IK: down then auto]
+    E -->|no| G[Parse explicit values / gripper / direction / control]
+    G --> H{Local rule can resolve?}
+    H -->|yes| I[build_local_command]
+    H -->|no| J[Thinking... then Ollama qwen3:8b tool loop]
+    J --> K[tools.execute\nallow-list + numeric/limit/reach validation]
+    K --> L[resolve_command]
+    F --> L
+    I --> L
+    D --> L
+    L --> M[save_state + save_command]
 ```
 
 ## 9. Keyboard and vision control algorithms

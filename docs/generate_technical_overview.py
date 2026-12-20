@@ -570,7 +570,7 @@ def build_report() -> None:
         ["Area", "Implemented", "Not implemented / placeholder"],
         [
             ["Gripper", "Rigid three-finger curled talon; two-finger variant", "Compliant fin-ray tendons/underactuation"],
-            ["Language", "Deterministic parser + Ollama qwen3:8b tool agent, 13 presets", "General spatial commands need Ollama; classifier archived"],
+            ["Language", "Deterministic parser with local coordinate IK + Ollama qwen3:8b tool agent, 13 presets", "Ambiguous requests need Ollama; classifier archived"],
             ["Control inputs", "Text, keyboard, palm pose, joint/XYZ GUI, pick-place GUI", "hearing/ and agent/ root directories are empty"],
             ["Simulation", "Simscape v2, v3, and pick-place followers", "Validated CAD inertia model (estimates are preliminary)"],
             ["Deployment", "Python entry points; run from source", "Frozen bundle unsupported; model lives in Ollama"],
@@ -582,7 +582,7 @@ def build_report() -> None:
         doc,
         [
             "Single source of truth: core/robot_contract.py owns joint limits; movements/robot_arm.py owns geometry; mind/mind.py owns language; movements/pick_place.py owns pure sequencing.",
-            "Deterministic first: common commands are handled by regex rules, and the Ollama tool agent is consulted only when the parser abstains.",
+            "Deterministic first: common commands and bare coordinate IK are handled locally, and the Ollama tool agent is consulted only when the parser abstains.",
             "Compositional host: Dum-E.py imports and wires shared modules instead of duplicating kinematics or GUI logic.",
             "Source wins on conflicts: README.md explicitly states that when a sub-document disagrees with code, the code is authoritative.",
             "Separation of pure logic from I/O: pick-place waypoint generation is independent of the Tk controller and of the simulation bridge.",
@@ -668,19 +668,23 @@ def build_report() -> None:
     # 5
     h1(doc, "5. Input Subsystems")
     h2(doc, "5.1 Language: parser, resolver, and tool agent")
-    code(doc, "input text\n  -> build_local_command()      deterministic parser (fast path)\n  -> mind/agent.py              only when the parser abstains\n  -> mind/tools.py              allow-listed, validated tool handlers\n  -> resolve_command()          validate, clamp, apply to remembered state\n  -> mind/robot_command.json    full post-command pose")
+    code(doc, "input text\n  -> build_local_command()      deterministic parser (fast path)\n       presets / explicit values / control words\n       2 or 3 bare numbers     -> local FK + IK (down, then auto)\n  -> mind/agent.py              only when the parser abstains ('Thinking...')\n  -> mind/tools.py              allow-listed, validated tool handlers\n  -> resolve_command()          validate, clamp, apply to remembered state\n  -> mind/robot_command.json    full post-command pose")
     para(
         doc,
-        "The parser deliberately checks rules in a non-intuitive order. Stop phrases (with negation handling) come first, then bare hard turns, bare middle words, direction plus verb, middle-conflict abstention, overrides with no direction, and finally control words home/status/help. Only then does it abstain to the Ollama agent. A plain turn is 45° off middle; hard-turn guard words promote it to 90°. A middle reset changes only base to 90 and leaves other joints untouched.",
+        "The parser deliberately checks rules in a non-intuitive order. Stop phrases (with negation handling) come first, then safe 2/3-number coordinate targets, bare hard turns, bare middle words, direction plus verb, middle-conflict abstention, overrides with no direction, and finally control words home/status/help. Only then does it abstain to the Ollama agent. A plain turn is 45° off middle; hard-turn guard words promote it to 90°. A middle reset changes only base to 90 and leaves other joints untouched.",
     )
     para(
         doc,
-        "On abstention, mind/ollama_client.py starts Ollama if needed, verifies that qwen3:8b is installed, and chats with think=False, temperature 0, keep_alive=10m and a six-step cap. The current remembered pose is injected into the system context. The model names tools; it never writes state files or computes angles that bypass validation.",
+        "Coordinate extraction treats three bare numbers as x,y,z in millimetres and two as x,y with z taken from the current grip point via FK. Explicit x/y/z labels are also accepted. Joint, gripper and roll wording stays on the original parser path. The local solver tries wrist='down' first and retries with 'auto' when the down solution is unreachable or limit-invalid; an unsolvable target abstains to the agent.",
+    )
+    para(
+        doc,
+        "On abstention, CLI and GUI show 'Thinking...', then mind/ollama_client.py starts Ollama if needed, verifies that qwen3:8b is installed, and chats with think=False, temperature 0, keep_alive=10m and a six-step cap. The current remembered pose is injected into the system context. The model names tools; it never writes state files or computes angles that bypass validation. A successful command is applied without printing the model's normal explanatory text; errors and the no-motion help fallback are still reported.",
     )
     bullets(
         doc,
         [
-            "Thirteen direction presets include the common spatial directions plus parser-internal hard-left and hard-right. The agent does not choose from this closed set; it calls tools that either emit a validated preset or solve IK.",
+            "Thirteen direction presets include the common spatial directions plus parser-internal hard-left and hard-right. The agent does not choose from this closed set; it calls tools that either emit a validated preset or solve IK, while the parser solves ordinary bare coordinates locally.",
             "Compound directions up-middle and down-middle are supported by the parser and appear in HELP_TEXT in mind/mind.py.",
             "Tool schemas constrain wrist to auto/down/numeric degrees and move_by direction to the six world axes; the model cannot invent values such as wrist='palm'.",
             "Read-only tools are unrestricted; set_joint, set_gripper, move_to, move_by, home and stop are motions and at most one successful motion is emitted per request.",
@@ -694,7 +698,7 @@ def build_report() -> None:
         [
             ["Read-only", "get_state, describe_pose, check_reach, status, help"],
             ["Single joint", "set_joint (aliases accepted), set_gripper (0..1 or legacy 0..100 percent)"],
-            ["Spatial", "move_to solves IK; optional wrist is auto, down or degrees. move_by offsets the grip point along up/down/front/back/left/right"],
+            ["Spatial", "move_to solves IK; 3 numbers map to x/y/z, 2 numbers to x/y plus current grip Z, and the model is told to prefer wrist='down' then 'auto'. move_by offsets the grip point along up/down/front/back/left/right"],
             ["Control", "home and stop emit validated commands; pick_and_place plans ten waypoints but does not run them"],
         ],
         caption="Table 4. Agent tool surface; every handler is in mind/tools.py.",
@@ -919,14 +923,14 @@ def build_report() -> None:
         doc,
         ["Check", "Reported result"],
         [
-            ["Resolver suite", "774 checks, 0 failed"],
+            ["Resolver suite", "788 checks, 0 failed"],
             ["Tool-layer suite", "57 checks, 0 failed"],
             ["Agent-loop suite", "22 checks, 0 failed (fake client)"],
             ["Root unittest suite", "158 tests, 0 failures, 0 errors"],
             ["Pick-place unittest suite", "60 tests, 0 failures, 0 errors"],
             ["Pyright", "Not rerun for this revision"],
             ["FK -> IK -> FK round trip", "40/40 at 0.000000 mm"],
-            ["Parser fast-path smoke", "Known commands emit locally; no agent or Ollama import"],
+            ["Parser fast-path smoke", "Known commands and bare coordinate IK emit locally; no agent or Ollama import"],
             ["Agent tool smoke", "Real qwen3:8b call writes a full validated pose"],
             ["GUI / CLI imports", "Clean imports from source with the mind package on sys.path"],
         ],
@@ -936,13 +940,13 @@ def build_report() -> None:
     h2(doc, "10.2 Locally executed checks")
     para(
         doc,
-        "The Python suites were re-run in the project's .venv (Python 3.13) for this revision. All five Python suites are green: the deterministic parser, the validated tool layer and the agent loop with a fake client, plus the root and pick-place unittest suites. The wider-suite drift was repaired by restoring the public compatibility aliases promised by the legacy adapters and by updating stale keyboard, renderer and pick-place geometry expectations to the current CAD-based source behavior.",
+        "The Python suites were re-run in the project's .venv (Python 3.13) for this revision. All five Python suites are green: the deterministic parser, the validated tool layer and the agent loop with a fake client, plus the root and pick-place unittest suites. The resolver suite includes bare 2/3-number coordinates, labeled x/y/z targets and down-first/auto IK selection. The wider-suite drift was repaired by restoring the public compatibility aliases promised by the legacy adapters and by updating stale keyboard, renderer and pick-place geometry expectations to the current CAD-based source behavior.",
     )
     table(
         doc,
         ["Command", "Result"],
         [
-            ["python tests/test_resolver.py", "774 checks run, 0 failed"],
+            ["python tests/test_resolver.py", "788 checks run, 0 failed"],
             ["python tests/test_mind_tools.py", "57 checks run, 0 failed"],
             ["python tests/test_agent.py", "22 checks run, 0 failed (fake client)"],
             ["python -m compileall -q mind core gui movements keyboard_control pick_place_demo tests Dum-E.py Dum-E-2finger.py dume_compat.py motor_controller.py", "Clean compile"],
@@ -1003,6 +1007,7 @@ def build_report() -> None:
             "RobotArm facade argument forwarding was fixed.",
             "The retired Qwen3-0.6B classifier pipeline was archived under mind/old_plan/ and replaced by the hybrid parser plus Ollama tool agent.",
             "Root and pick-place unittest drift was repaired: legacy aliases are re-exported and stale geometry/fixture expectations follow current CAD-based source behavior.",
+            "Bare 2/3-number coordinate commands are now resolved locally with FK/IK, trying down wrist before auto; parser abstentions show only 'Thinking...' while the agent works.",
         ],
     )
 

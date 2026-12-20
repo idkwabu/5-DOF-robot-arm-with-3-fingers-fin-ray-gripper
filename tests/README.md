@@ -8,7 +8,7 @@ This folder contains Python unit/integration-style tests for the software side o
 |---|---|
 | `test_robot_arm.py` | Kinematics/geometry: FK/IK round trips, reachability, joint limits, interpolation, gripper geometry and clearance behavior. |
 | `test_robot_contract.py` | Shared contract behavior (limits, gripper normalization, replacement retry semantics as applicable). |
-| `test_resolver.py` | Language resolver/parser behavior (`mind/mind.py`) and command resolution rules. |
+| `test_resolver.py` | Language resolver/parser behavior (`mind/mind.py`), bare 2/3-number coordinate IK, labeled `x/y/z`, down-first/auto wrist selection, and command resolution rules. |
 | `test_mind_tools.py` | Agent tool handlers: allow-list, argument validation, joint limits, reach/IK round trips and one-motion commands. |
 | `test_agent.py` | Ollama tool loop with a fake client: step cap, read-only calls, one-motion guard and error fallback. |
 | `test_dume_runtime.py` | Runtime/command handling behavior around the Dum-E app/mind integration. |

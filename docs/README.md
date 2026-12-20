@@ -6,11 +6,11 @@ Project documentation that is more detailed than the top-level README.
 
 | File | Purpose |
 |---|---|
-| `Algorithms.md` | Maintainer-facing report of the math and algorithms used across the project (kinematics, IK modes, interpolation, pick/place planning, language parsing, the Ollama tool agent, control mappings, bridge protocol, verification workflows). |
+| `Algorithms.md` | Maintainer-facing report of the math and algorithms used across the project (kinematics, IK modes, interpolation, pick/place planning, deterministic language parsing and local coordinate IK, the Ollama tool-agent fallback, control mappings, bridge protocol, verification workflows). |
 | `KINEMATICS_FK_IK.txt` | Focused FK/IK derivation note for the current arm/gripper model. |
 | `Dum-E_Technical_Overview.docx` | Generated technical overview document. |
 | `DUM_E_4DOF_Tai_lieu_ky_thuat.docx` | Vietnamese technical document (legacy/naming reflects earlier project stage). |
-| `generate_technical_overview.py` | Script that generates figures and assembles the technical overview Word document. |
+| `generate_technical_overview.py` | Script that generates figures and assembles the technical overview Word document from the current hybrid parser/local-IK/tool-agent contract. |
 
 ## Regenerating the Word overview
 

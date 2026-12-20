@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -641,9 +642,121 @@ def local_overrides(prompt: str) -> dict:
     return overrides
 
 
+_XYZ_LABEL = re.compile(
+    r"\b([xyz])\s*(?:=|:|is)?\s*(-?\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+_COORD_HINT = re.compile(
+    r"\b(?:go\s+to|move\s+to|move|go|put|position|set|place|bring|send|target)\b",
+    re.IGNORECASE,
+)
+
+
+def _load_robot_arm():
+    repo_root = BASE_DIR.parent
+    movements = str(repo_root / "movements")
+    root = str(repo_root)
+    for path in (movements, root):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    import robot_arm as ra
+
+    return ra
+
+
+def _coordinate_target(prompt: str) -> tuple[float, float, float] | None:
+    """Return an x/y/z target for bare coordinate commands, else None.
+
+    Accepted safe forms:
+    - explicit labels: "x=300 y=400 z=200" / "x 300 y 0 z 200" (2 or 3 axes)
+    - 3 bare numbers: "go to 300 400 150" / "300,400,150" => x,y,z
+    - 2 bare numbers: "go to 300 400" / "300,400" => x,y and current grip Z
+
+    Joint/gripper commands are never treated as coordinates.
+    """
+    overrides = parse_explicit_values(prompt)
+    if overrides or user_specifies_gripper(prompt):
+        return None
+    lower = prompt.lower()
+    if any(token in lower for token in ("joint", "base", "roll", "wrist", "gripper", "finger", "hand", "fist", "claw")):
+        return None
+
+    labeled = {name.lower(): float(value) for name, value in _XYZ_LABEL.findall(prompt)}
+    if labeled:
+        if not set(labeled).issubset({"x", "y", "z"}):
+            return None
+        if "x" in labeled and "y" in labeled:
+            if "z" in labeled:
+                return labeled["x"], labeled["y"], labeled["z"]
+            ra = _load_robot_arm()
+            state = load_state()
+            grip = ra.gripper_pose(
+                state["base"], state["joint1"], state["joint2"], state["joint3"],
+                ra.DEFAULT_CONFIG, state["gripper"], state["gripper_roll"],
+            )
+            return labeled["x"], labeled["y"], float(grip.grip_point.z)
+        return None
+
+    if not _COORD_HINT.search(prompt):
+        # Bare coordinate lists are still accepted when the prompt is mostly numbers.
+        stripped = re.sub(r"[-+]?\d+(?:\.\d+)?", " ", prompt)
+        if re.search(r"[A-Za-z]", stripped):
+            return None
+
+    numbers = [float(value) for value in re.findall(r"[-+]?\d+(?:\.\d+)?", _normalize_prompt(prompt))]
+    if len(numbers) == 3:
+        return numbers[0], numbers[1], numbers[2]
+    if len(numbers) == 2:
+        ra = _load_robot_arm()
+        state = load_state()
+        grip = ra.gripper_pose(
+            state["base"], state["joint1"], state["joint2"], state["joint3"],
+            ra.DEFAULT_CONFIG, state["gripper"], state["gripper_roll"],
+        )
+        return numbers[0], numbers[1], float(grip.grip_point.z)
+    return None
+
+
+def _coordinate_command(prompt: str) -> dict | None:
+    target = _coordinate_target(prompt)
+    if target is None:
+        return None
+    x, y, z = target
+    ra = _load_robot_arm()
+    state = load_state()
+    # Prefer a straight-down wrist when it is valid in range/reach; otherwise auto.
+    for mode in ("down", "auto"):
+        try:
+            angles = ra.solve_ik_limited(
+                x, y, z,
+                config=ra.DEFAULT_CONFIG,
+                joint2_up=True,
+                joint3=mode,
+                opening=state["gripper"],
+                gripper_roll=state["gripper_roll"],
+            )
+        except ValueError:
+            continue
+        pose = {
+            "base": angles.theta_base,
+            "joint1": angles.joint1,
+            "joint2": angles.joint2,
+            "joint3": angles.joint3,
+            "gripper_roll": angles.joint4,
+            "gripper": state["gripper"],
+        }
+        command = resolve_command("move", "default", pose)
+        return command if is_valid_command(command) else None
+    return None
+
+
 def build_local_command(prompt: str) -> dict | None:
     if is_stop_request(prompt):
         return resolve_command("stop")
+
+    coordinate = _coordinate_command(prompt)
+    if coordinate is not None:
+        return coordinate
 
     direction = detect_direction(prompt)
     overrides = local_overrides(prompt)
@@ -695,14 +808,14 @@ def ask_bot(prompt: str) -> None:
         _emit(local_command)
         return
 
-    print("Dum-E is thinking...")
+    print("Thinking...")
     try:
         from mind import agent
 
         result = agent.run_agent(prompt)
-        if result.text:
-            print(f"Dum-E: {result.text}")
         command = result.command if result.command is not None else resolve_command("help")
+        if result.command is None and result.text:
+            print(f"Dum-E: {result.text}")
     except Exception as exc:
         print(f"Dum-E: I hit an error: {exc}")
         print("Falling back to help.")
@@ -723,10 +836,10 @@ def ask_agent_command(prompt: str) -> dict:
         from mind import agent
 
         result = agent.run_agent(prompt)
-        if result.text:
-            print(f"Dum-E: {result.text}")
         if result.command is not None:
             return result.command
+        if result.text:
+            print(f"Dum-E: {result.text}")
     except Exception as exc:
         print(f"Dum-E: I hit an error: {exc}")
     return resolve_command("help")

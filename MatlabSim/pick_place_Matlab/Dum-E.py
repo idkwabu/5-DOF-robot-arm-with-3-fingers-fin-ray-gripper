@@ -1043,7 +1043,7 @@ class DumEApp:
             self._apply_command(local, "parser")
             return
 
-        self._log("parser was not sure - asking the model")
+        self._log("Thinking...")
         self._queue_model_request(token, prompt)
 
     def _queue_model_request(self, token: int, prompt: str) -> None:

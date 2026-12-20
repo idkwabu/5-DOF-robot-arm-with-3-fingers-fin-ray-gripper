@@ -5,12 +5,14 @@ brain is a **hybrid**: a deterministic parser handles known commands instantly, 
 Ollama `qwen3:8b` **tool-using agent** handles everything else by calling validated
 tools that wrap the arm's real kinematics and state code.
 
-DUM-E parses plain English ("tilt the arm up", "turn all the way left", "put the
-gripper at x=500, y=0, z=200"), resolves it, and writes a full pose to
-`mind/robot_command.json` for whatever consumes it. The model never invents angles:
-it emits tool arguments, and deterministic code validates joint limits, reachability
-and inverse kinematics before anything is written. No GPU is required for the parser;
-the agent runs on whatever hardware Ollama uses.
+DUM-E parses plain English ("tilt the arm up", "turn all the way left", "go to
+300 400 150", "put the gripper at x=500, y=0, z=200"), resolves it, and writes a
+full pose to `mind/robot_command.json` for whatever consumes it. Bare coordinate
+commands are solved locally by FK/IK; only ambiguous requests need the model. The
+model never invents angles: it emits tool arguments, and deterministic code validates
+joint limits, reachability and inverse kinematics before anything is written. No GPU
+is required for the parser or local coordinate IK; the agent runs on whatever hardware
+Ollama uses.
 
 ---
 
@@ -38,7 +40,7 @@ Read this section before assuming any of the above works on hardware.
 
 | | Status |
 |---|---|
-| Natural-language parsing | Working; known commands resolve locally with no model call |
+| Natural-language parsing | Working; known commands and bare 2/3-number coordinates resolve locally with no model call |
 | Joint resolution and validation | Working |
 | Forward / inverse kinematics | Working in both the module-level API and the `RobotArm` facade |
 | Tkinter GUIs | Working |
@@ -141,9 +143,9 @@ model once:
 ollama pull qwen3:8b
 ```
 
-The deterministic parser works without Ollama. General commands need the model; if
-Ollama or `qwen3:8b` is missing, the arm is left unchanged and the CLI/GUI reports the
-exact fix (`ollama serve` / `ollama pull qwen3:8b`).
+The deterministic parser and coordinate IK work without Ollama. Ambiguous or
+non-local commands need the model; if Ollama or `qwen3:8b` is missing, the arm is left
+unchanged and the CLI/GUI reports the exact fix (`ollama serve` / `ollama pull qwen3:8b`).
 
 ### Entry points
 
@@ -233,8 +235,10 @@ parser       mind/agent.py         <- Ollama qwen3:8b tool loop
    mind/robot_command.json         <- the contract
 ```
 
-The parser is the fast path. `mind/agent.py` is imported lazily only when the parser
-abstains, so known commands never contact Ollama.
+The parser is the fast path, including local FK/IK for bare coordinate commands.
+`mind/agent.py` is imported lazily only when the parser abstains, so known commands
+and valid coordinates never contact Ollama. While the agent works, CLI and GUI show
+only `Thinking...`.
 
 ### Which file owns what
 
@@ -304,9 +308,11 @@ input text
     |
     v
 [1] build_local_command()   deterministic parser
+    |                       -> presets / explicit values / control command
+    |                       -> 2 or 3 bare numbers: FK + IK locally
     |                       -> action + direction, or None
     |
-    | None  (parser abstains)
+    | None  (parser abstains; CLI/GUI show "Thinking...")
     v
 [2] mind/agent.py           Ollama qwen3:8b tool loop
     |                       -> read tools, then at most one motion tool
@@ -325,26 +331,32 @@ is not the order you would guess. Control words come **last** on purpose.
 
 1. **Stop** — `STOP_PHRASES`, a 14-phrase frozenset. Checked first, so "stop" wins even
    inside a longer sentence. `STOP_NEGATED` un-matches "don't stop" / "no need to stop".
-2. **Bare hard turn** — "all the way left" and "hard left" name no turn verb, so without
+2. **Coordinates** — a safe bare `x,y,z` triplet or `x,y` pair, or explicit `x/y/z`
+   labels, is resolved by FK/IK locally. Two numbers keep the current grip-point `Z`.
+   The solver tries `wrist="down"` first and falls back to `"auto"` when down is not
+   reachable or limit-valid. Joint, gripper and roll wording keeps the older path.
+3. **Bare hard turn** — "all the way left" and "hard left" name no turn verb, so without
    this they would fall through to the model, which only knows the soft labels and would
    answer with a 45° turn.
-3. **Bare middle** — "middle", "center", "straight ahead" name a turn without naming a
+4. **Bare middle** — "middle", "center", "straight ahead" name a turn without naming a
    turn verb. Without this they would be detected and then never dispatched. Resets the
    base to 90° and leaves every other joint untouched.
-4. **Direction plus verb** — turn, tilt, or move, with an action verb, a bare hard turn, or
+5. **Direction plus verb** — turn, tilt, or move, with an action verb, a bare hard turn, or
    a bare middle. This is the main path.
-5. **Middle conflict** — a middle word beside a real left or right. Returns `None` and
+6. **Middle conflict** — a middle word beside a real left or right. Returns `None` and
    defers to the agent, because the base-angle reading and the arm-pitch reading are
    genuinely different and the English is ambiguous.
-6. **Overrides with no direction** — gripper open/close, and "set joint 2 to 45". These
+7. **Overrides with no direction** — gripper open/close, and "set joint 2 to 45". These
    are reached only when no direction was detected.
-7. **Control words** — home, status, help. Tried **last**, so a prompt that also carries a
+8. **Control words** — home, status, help. Tried **last**, so a prompt that also carries a
    real direction or a number still moves: "help me turn left" is a turn, not a help
    request. Reaching this point means nothing moved, so a bare control word is the whole
    intent and the model is not needed to hear it.
-8. **`None`** — abstain, and let the Ollama agent answer.
+9. **`None`** — abstain, and let the Ollama agent answer.
 
-Within step 7 the order is `home` → `status` → `help`.
+Within step 8 the order is `home` → `status` → `help`. The deliberate abstention at
+step 6 is not the only abstention: an unreachable coordinate target also falls through
+to the agent.
 
 ### Turn magnitude
 
@@ -366,8 +378,10 @@ either the base alone or the arm alone.
 
 ### Agent fallback
 
-When the parser abstains, `mind/agent.py` starts Ollama (lazily), sends the prompt with
-the current pose and the tool schemas, and executes tool calls. Read-only tools are free;
+When the parser abstains, CLI and GUI show `Thinking...` and `mind/agent.py` starts
+Ollama (lazily), sends the prompt with the current pose and the tool schemas, and
+executes tool calls. Successful commands are applied without printing the agent's
+explanatory text; errors and no-motion fallbacks are still reported. Read-only tools are free;
 at most one motion tool is allowed per request, and every numeric argument is validated
 by `mind/tools.py` before the deterministic kinematics run. A motion tool returns a
 command built by `resolve_command()`, so the same validator as the parser applies. If the
@@ -379,14 +393,16 @@ now` (or a `go ahead and` preamble) is ignored when no real direction verb remai
 questions like "What are you doing right now?" reach the agent instead of turning right.
 "turn right now" still turns right.
 
-### The one deliberate abstention
+### Deliberate abstentions
 
-The abstention at step 5 is the only place the parser knowingly declines an answer it
+The middle conflict at step 6 is the place the parser knowingly declines an answer it
 could guess at: "turn left to the middle" and "go to the middle on your left" both name a
-base target and an arm target, and the English genuinely admits both readings.
+base target and an arm target, and the English genuinely admits both readings. A
+coordinate target that cannot be solved in either down or auto mode also abstains.
 
 Bare `middle` with no direction at all is *not* an abstention; it is handled directly by
-rule 3, and never reaches the agent.
+rule 4, and never reaches the agent. Valid coordinates are likewise handled directly by
+rule 2.
 
 ---
 
@@ -440,7 +456,9 @@ present. `ALL_DIRECTION_VALUES` is the 13 presets plus `default` = **14 values**
 
 The agent does not choose from this closed set. It calls tools that either return one of
 these validated commands (`home`, `stop`, `status`, `help`, single-joint changes) or
-compute a full six-value pose through inverse kinematics (`move_to`, `move_by`).
+compute a full six-value pose through inverse kinematics (`move_to`, `move_by`). The
+parser can also compute that full pose locally for bare coordinate commands, so the
+agent is not needed for ordinary `x,y,z` movement.
 
 ### Joint limits and defaults
 
@@ -805,9 +823,11 @@ python mind/verify_kinematics_down.py
 ## The tool agent
 
 The agent is a generic command interpreter, not a classifier. It is imported lazily by
-`mind/mind.py` when the parser abstains. `mind/ollama_client.py` starts Ollama if needed,
-checks that `qwen3:8b` is installed, and chats with `think=False`, `temperature=0` and
-`keep_alive="10m"`. Every reply is bounded by a six-step cap.
+`mind/mind.py` when the parser abstains. Bare coordinate commands are already handled
+locally, so the model is reserved for wording the deterministic rules cannot safely
+resolve. `mind/ollama_client.py` starts Ollama if needed, checks that `qwen3:8b` is
+installed, and chats with `think=False`, `temperature=0` and `keep_alive="10m"`. Every
+reply is bounded by a six-step cap.
 
 ### Tools exposed to the model
 
@@ -818,7 +838,7 @@ checks that `qwen3:8b` is installed, and chats with `think=False`, `temperature=
 | `check_reach` | Geometric and limit-valid reachability of an x/y/z target. No motion. |
 | `set_joint` | Set a named joint to an angle in degrees; aliases and word numbers accepted. |
 | `set_gripper` | Set normalized closure 0..1, or legacy 0..100 opening percent. |
-| `move_to` | Solve IK for an x/y/z grip-point target and emit a full validated pose. |
+| `move_to` | Solve IK for an x/y/z grip-point target and emit a full validated pose. The prompt tells the model to map 3 numbers to x/y/z, 2 numbers to x/y plus current grip Z, and to prefer `wrist="down"` when valid. |
 | `move_by` | FK from the current pose, offset by a world direction and distance, then IK. |
 | `home`, `stop`, `status`, `help` | The matching control commands. |
 | `pick_and_place` | Plan the existing ten-waypoint sequence; does not move the arm. |
@@ -844,9 +864,10 @@ checks that `qwen3:8b` is installed, and chats with `think=False`, `temperature=
 python mind/mind.py
 ```
 
-Ask something the parser does not cover, for example "put the gripper at x=500, y=0,
-z=200" or "what is the grip point right now?". Known commands such as "turn left" stay
-on the local path and never start Ollama.
+Ask something the parser does not cover, for example "what is the grip point right
+now?" or a phrased spatial request such as "put the hand near the front edge at
+roughly 500, 0, 200". Known commands such as "turn left" and coordinate commands such
+as "go to 300 400 150" stay on the local path and never start Ollama.
 
 ---
 
@@ -1014,14 +1035,14 @@ committed scripts — the rest were run ad hoc and are not in the repository.
 
 | Check | Where it lives | Result |
 |---|---|---|
-| Resolver suite | `tests/test_resolver.py` | **774 checks, 0 failed** (current) |
+| Resolver suite | `tests/test_resolver.py` | **788 checks, 0 failed** (current) |
 | Tool-layer suite | `tests/test_mind_tools.py` | **57 checks, 0 failed** (current) |
 | Agent-loop suite | `tests/test_agent.py` | **22 checks, 0 failed** (fake client, no server) |
 | Root unittest suite | `tests/` | **158 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv) |
 | Pick-place unittest suite | `tests/pick_place/` | **60 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv) |
 | Static analysis | `pyrightconfig.json` | Not rerun in this session |
 | FK -> IK -> FK round-trip | `robot_arm.verify_fk_ik()` | **40 / 40** at 0.000000 mm |
-| Parser fast path | ad hoc | Known commands emit locally; no agent/Ollama import |
+| Parser fast path | ad hoc | Known commands and bare coordinate IK emit locally; no agent/Ollama import |
 | Agent tool smoke | real `qwen3:8b` | General spatial command writes a full validated pose |
 | Differential parser harness | ad hoc | **57,651 / 57,651**, worst error 0.0000 mm |
 | Golden geometry suite | ad hoc | **22 / 22** |
@@ -1101,7 +1122,7 @@ Also stale and now fixed:
   `RobotArm` facade as well.
 - The retired `mind/README-DUM-E.txt` previously reported `test_resolver.py` as having 211
   assertions. It now lives at `mind/old_plan/README-DUM-E.txt`; the current suite is
-  `tests/test_resolver.py` with 774 checks.
+  `tests/test_resolver.py` with 788 checks.
 
 Every numeric claim in `movements/README.md` is now re-derived from
 `movements/robot_arm.py`, and every Python block in both documents executes as written.
@@ -1202,7 +1223,7 @@ Generated/local-only directories such as .venv/, __pycache__/, .git/, and model 
 |---|---|---|
 | docs/Algorithms.md | Detailed report of the math and algorithms used across the project (kinematics, IK modes, pick/place planning, parsing, control, bridge, tests/training). | Current maintainer report (this update). |
 | docs/KINEMATICS_FK_IK.txt | Focused FK/IK derivation note for the arm model. | Current. |
-| mind/README.md | Agent runtime contract: tools, safety rules, Ollama setup and tests | Current |
+| mind/README.md | Brain runtime contract: local parser/coordinate IK, tools, safety rules, Ollama setup and tests | Current |
 | movements/README.md | Kinematics derivation, signed-radius reasoning, effective forearm | Current - equations, examples and reach values re-derived from source |
 | vision/README.md | Palm-pose IK control map, calibration, tuning and troubleshooting | Current - pinch-to-closure map corrected |
 | keyboard_control/README.md | Keyboard jog map, CLI/GUI options, simulator and safety notes | Current |

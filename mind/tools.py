@@ -364,7 +364,7 @@ TOOL_SPECS = [
             {"joint": JOINT, "degrees": NUMBER}, ["joint", "degrees"]),
     _schema("set_gripper", "Set gripper closure, 0 open and 1 closed, or 0..100 opening percent.",
             {"closure": NUMBER}, ["closure"]),
-    _schema("move_to", "Move the grip point to an x/y/z target in millimetres using IK.",
+    _schema("move_to", "Move the grip point to an x/y/z target in millimetres using IK. Use this when the user gives coordinates (3 numbers = x,y,z; 2 numbers = x,y and keep current grip Z). Prefer wrist='down' when valid, else 'auto'.",
             {"x": NUMBER, "y": NUMBER, "z": NUMBER, "wrist": WRIST, "elbow_up": BOOLEAN},
             ["x", "y", "z"]),
     _schema("move_by", "Move the grip point by a distance in mm along a world direction.",
