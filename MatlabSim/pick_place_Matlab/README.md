@@ -4,7 +4,9 @@ This folder contains a local copy of the pick/place Tk GUI and its planner,
 plus the Simscape runner. The GUI publishes sequence events to
 `pick_place_bridge.json` in this folder. It also maintains local state files
 (`robot_state.json`, `mind/robot_state.json`, and `mind/robot_command.json`)
-under this folder, but it does not write the repository-root
+under this folder. Its Command page uses the shared `mind/` brain (local parser and
+coordinate IK, Ollama tool agent only on abstention; see `../../mind/README.md`), with
+those local state/command paths for the GUI's own command handling. It does not write the repository-root
 `D:\Dum-E\robot_state.json` or control hardware. Shared kinematics and state
 utilities are imported read-only from the repository.
 

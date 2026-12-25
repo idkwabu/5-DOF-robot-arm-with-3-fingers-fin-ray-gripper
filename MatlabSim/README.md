@@ -20,3 +20,4 @@ MATLAB/Simulink artifacts for visualizing and following Dum-E poses.
 
 - Generated Simulink/SLX files and CAD-derived inertias are included for simulation workflows; inertia values are preliminary unless explicitly validated.
 - The pick/place MATLAB subproject keeps a local bridge/state workflow to avoid commanding real hardware.
+- The desktop GUI's Command page receives poses from `mind/` (local parser and coordinate IK, with an Ollama `qwen3:8b` tool-agent fallback on abstention). Simulation follows the resulting `robot_state.json` / `mind/robot_state.json` values; see [`../mind/README.md`](../mind/README.md).

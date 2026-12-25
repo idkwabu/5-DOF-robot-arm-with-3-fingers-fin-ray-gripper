@@ -31,6 +31,6 @@ From the repo root (using the project venv if present):
 ```
 
 Notes:
-- The three `test_*.py` script suites are the fast language-layer checks. `test_agent.py` uses a fake client, so it needs no Ollama server or model download.
+- The three `test_*.py` script suites are the fast language-layer checks for `mind/` (see [`../mind/README.md`](../mind/README.md)). `test_agent.py` uses a fake client, so it needs no Ollama server or model download.
 - Some tests are named `*_test.py` (especially under `tests/pick_place/`), so run that folder explicitly.
 - `pyrightconfig.json` configures static analysis for the repo and excludes `mind/old_plan/`; tests are part of normal maintenance when changing shared math/contracts.

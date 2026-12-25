@@ -278,7 +278,7 @@ def fig_architecture():
     ax.axis("off")
 
     inputs = [
-        ("Natural language", "mind/mind.py parser + mind/agent.py tool agent"),
+        ("Natural language", "mind/mind.py parser + local IK + mind/agent.py tool agent"),
         ("Keyboard", "keyboard_control/keyboard_control.py"),
         ("Palm pose", "vision/hand_recognition.py"),
         ("Joint / XYZ GUI", "gui/pose.py + movements/robot_arm.py"),
@@ -538,7 +538,7 @@ def build_report() -> None:
     )
     para(
         doc,
-        "The repository is mature in its core layers: deterministic language parsing, resolver validation, FK/IK, reach analysis, pick-and-place planning, and shared GUI mechanics are implemented and covered by tests. Commands the parser abstains on are handled by a qwen3:8b tool loop whose handlers validate every number before deterministic kinematics run. The ESP32 firmware uses native CubeMars servo-mode CAN for five AK V3 actuators and PWM for an MG996R gripper. The most notable constraints remain deployment-related: Ollama and qwen3:8b must be available for general commands, and the default CAN IDs, GPIOs, direction signs, zero offsets and PWM endpoints still require bench calibration.",
+        "The repository is mature in its core layers: deterministic language parsing, resolver validation, FK/IK, reach analysis, pick-and-place planning, and shared GUI mechanics are implemented and covered by tests. Commands the parser abstains on are handled by a qwen3:8b tool loop whose handlers validate every number before deterministic kinematics run. The ESP32 firmware uses native CubeMars servo-mode CAN for five AK V3 actuators and PWM for an MG996R gripper. The most notable constraints remain deployment-related: Ollama and qwen3:8b must be available for ambiguous commands (the parser and local coordinate IK work offline), and the default CAN IDs, GPIOs, direction signs, zero offsets and PWM endpoints still require bench calibration.",
     )
     table(
         doc,
@@ -652,7 +652,7 @@ def build_report() -> None:
         ["File", "Role"],
         [
             ["mind/robot_state.json", "Canonical remembered brain/GUI pose"],
-            ["mind/robot_command.json", "Full post-command record; always contains all seven keys"],
+            ["mind/robot_command.json", "Full post-command record; always contains all eight keys (action, direction, six joints)"],
             ["robot_state.json (root)", "Motor mirror watched by motor_controller.py"],
             ["robot_command.json (root)", "Legacy orphan with {\"action\": \"status\"}; not read by the current brain"],
             ["simulation_bridge.json", "Unified GUI-to-MATLAB bridge, protocol version 1"],
@@ -961,7 +961,7 @@ def build_report() -> None:
     )
     para(
         doc,
-        "The root-suite errors are stale test fixtures: Dum-E.py no longer exports forward_kinematics, inverse_kinematics or RobotConfig as module-level aliases, and the GUI sandbox no longer exports span, so tests calling those aliases fail. The four failures are two keyboard-direction expectations in test_dume_runtime.py, one stale tube-vertex count in test_robot_arm.py (70 versus 56 after the opaque-cap renderer change), and one strict float equality check in world_aligned_roll() returning 7.1e-15 instead of 0.0. The pick-place suite has seven missing-constant errors and fourteen geometry-expectation failures: annulus bounds (925 mm versus 1060 mm), hover height (190 mm versus about 184.96 mm), and finger/ball clearance under the current arc geometry. None of these touch mind/agent.py, mind/tools.py or the Ollama client. The vision suite still needs core/ on PYTHONPATH because hand_recognition.py imports robot_contract by bare module name.",
+        "Earlier root and pick-place suite failures came from stale fixtures and missing legacy aliases: Dum-E.py now re-exports forward_kinematics, inverse_kinematics and RobotConfig, and the GUI sandbox re-exports span. Stale keyboard, renderer and pick-place geometry expectations were updated to the current CAD-based source behavior, so all five Python suites above are green. The vision suite still needs core/ on PYTHONPATH because hand_recognition.py imports robot_contract by bare module name.",
     )
     h2(doc, "10.3 Reproduction commands")
     code(
@@ -979,7 +979,7 @@ def build_report() -> None:
         doc,
         ["Risk", "Impact", "Evidence"],
         [
-            ["Ollama dependency", "The parser works offline, but general commands need Ollama and qwen3:8b installed", "mind/ollama_client.py"],
+            ["Ollama dependency", "The parser and local coordinate IK work offline, but ambiguous commands need Ollama and qwen3:8b installed", "mind/ollama_client.py"],
             ["One motion per request", "Multi-step requests must be split into follow-up prompts", "mind/agent.py; agent_system_prompt.txt"],
             ["Six-step tool cap", "A long retry sequence can end with help and no motion", "mind/agent.py:24"],
             ["pick_and_place plans only", "Ten waypoints are returned; the GUI Pick & place mode must run them", "mind/tools.py:pick_and_place"],
@@ -1020,7 +1020,7 @@ def build_report() -> None:
     bullets(
         doc,
         [
-            "Keep qwen3:8b available through Ollama and smoke-test a real tool call on any machine that accepts general commands.",
+            "Keep qwen3:8b available through Ollama and smoke-test a real tool call on any machine that accepts ambiguous commands.",
             "Wire the agent's pick_and_place plan into an executable GUI sequence if model-driven pick-place is required.",
             "Use CubeMarsTool to put all five AK actuators into servo mode and enable CAN status feedback.",
             "Decide whether MatlabSim/pick_place_Matlab should import root modules or remain a frozen snapshot.",
@@ -1040,12 +1040,12 @@ def build_report() -> None:
             ["python Dum-E.py", "Main Tk host: text commands, 3D view, keyboard and pick-place modes"],
             ["python Dum-E-2finger.py", "Main GUI with two-finger gripper configuration"],
             ["python pick_place_demo/ball_pick_place_demo.py", "Standalone ball pick/place window"],
-            ["python mind/mind.py", "CLI brain: parser fast path with Ollama agent fallback"],
+            ["python mind/mind.py", "CLI brain: local parser + coordinate IK fast path with Ollama agent fallback"],
             ["python gui/robot_arm_gui.py", "Kinematics sandbox with sliders, FK/IK, reach envelope"],
             ["python vision/hand_recognition.py", "Continuous MediaPipe palm-pose IK control"],
             ["python keyboard_control/keyboard_control.py", "Windows held-key jog controller"],
             ["python motor_controller.py --port COM3", "Motor watcher / serial bridge"],
-            ["ollama pull qwen3:8b", "Install the agent model once; the parser needs no model"],
+            ["ollama pull qwen3:8b", "Install the agent model once; the parser and local coordinate IK need no model"],
             ["sim_dume.m / follow_dume_v2.m / follow_dume_v3.m / follow_dume_pick_place.m", "MATLAB/Simscape followers"],
         ],
         widths=[3.05, 3.35],
@@ -1058,7 +1058,7 @@ def build_report() -> None:
         [
             ["core/", "Joint contract, state mapping, atomic I/O, simulation bridge"],
             ["gui/", "Shared Tk/Matplotlib view helpers and standalone GUIs"],
-            ["mind/", "Parser, Ollama tool agent, validated tools, CLI; old_plan/ archives the retired classifier"],
+            ["mind/", "Parser, local coordinate IK, Ollama tool agent, validated tools, CLI (mind/README.md); old_plan/ archives the retired classifier"],
             ["movements/", "Canonical kinematics, pure pick-place planner, renderer"],
             ["pick_place_demo/", "Shared controller, launcher, calculation notes"],
             ["keyboard_control/", "Jog controller, Tk simulator, shared glue"],

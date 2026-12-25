@@ -454,8 +454,10 @@ From the project root:
 ```bash
 python -m unittest discover -s movements -p 'test_*.py'
 python -m unittest discover -s pick_place_demo -p '*_test.py'
-python -m unittest discover -s mind -p 'test_*.py'
-python -m unittest discover -s . -p 'test_*.py'
+python tests/test_resolver.py
+python tests/test_mind_tools.py
+python tests/test_agent.py
+python -m unittest discover -s tests -p 'test_*.py'
 python -m compileall -q Dum-E.py Dum-E-2finger.py movements pick_place_demo mind
 git diff --check
 ```

@@ -17,6 +17,7 @@ Reusable Tkinter/Matplotlib GUI pieces for the Dum-E desktop apps. The top-level
 
 ## How it fits
 
+- The Command page in `Dum-E.py` / `Dum-E-2finger.py` is a host for `mind/`: text goes to `mind.mind.ask_agent_command()` (local parser and coordinate IK first, Ollama `qwen3:8b` tool agent only on abstention). See `../mind/README.md`.
 - `dume_compat.py` adapts legacy names and provides the shared renderer/config surface used by the main apps.
 - `pick_place_demo/` owns the pick-and-place controller/UI logic; the main apps embed it as a mode.
 - GUI code should call shared math in `movements/robot_arm.py` and shared state/contract helpers in `core/` instead of duplicating formulas.

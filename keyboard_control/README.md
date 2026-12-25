@@ -3,7 +3,7 @@
 `keyboard_control.py` turns a Windows keyboard into a continuous controller for the six
 values stored in `robot_state.json`. Holding a key jogs one joint; the existing
 `motor_controller.py`, GUIs, and Simscape followers consume the state exactly as they do
-for hand control and the natural-language brain.
+for hand control and the natural-language brain ([`../mind/README.md`](../mind/README.md)).
 
 `keyboard_gui.py` opens a Tkinter simulator driven by the same controller. It embeds the
 same `movements/robot_arm.RobotView` renderer used by `movements/robot_arm_gui.py`, so the

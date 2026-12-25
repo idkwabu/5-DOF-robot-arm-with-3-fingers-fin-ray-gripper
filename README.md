@@ -301,7 +301,7 @@ cannot drift on the contract.
 
 ## The language pipeline
 
-Implemented in `mind/mind.py` and imported by `Dum-E.py`, so both front ends use one resolver.
+Implemented in `mind/mind.py` and imported by `Dum-E.py`, so both front ends use one resolver. For a plain-language walkthrough of the whole `mind/` folder, see [`mind/README.md`](mind/README.md).
 
 ```
 input text
@@ -822,7 +822,7 @@ python mind/verify_kinematics_down.py
 
 ## The tool agent
 
-The agent is a generic command interpreter, not a classifier. It is imported lazily by
+The tool agent lives in `mind/agent.py` and is documented in [`mind/README.md`](mind/README.md). It is a generic command interpreter, not a classifier. It is imported lazily by
 `mind/mind.py` when the parser abstains. Bare coordinate commands are already handled
 locally, so the model is reserved for wording the deterministic rules cannot safely
 resolve. `mind/ollama_client.py` starts Ollama if needed, checks that `qwen3:8b` is
@@ -855,8 +855,9 @@ reply is bounded by a six-step cap.
 - Read-only tools are unrestricted. `set_joint`, `set_gripper`, `move_to`, `move_by`,
   `home` and `stop` are motions: **at most one per request**.
 - `pick_and_place` plans only. Run the sequence from the GUI's Pick & place mode.
-- If Ollama is unavailable, the parser still works and general commands return a clear
-  error with the arm unchanged. No exception escapes to crash the CLI or GUI.
+- If Ollama is unavailable, the local parser and coordinate IK still work, and ambiguous
+  commands return a clear error with the arm unchanged. No exception escapes to crash the
+  CLI or GUI.
 
 ### Running the agent CLI
 
@@ -875,7 +876,7 @@ as "go to 300 400 150" stay on the local path and never start Ollama.
 
 ### `mind/robot_command.json`
 
-The output contract, written by `save_command()`. Seven keys, always all seven, never a
+The output contract, written by `save_command()`. Eight keys, always all eight, never a
 `null` — the file records what was done and where the arm ended up:
 
 ```json
@@ -1221,9 +1222,9 @@ Generated/local-only directories such as .venv/, __pycache__/, .git/, and model 
 
 | Document | Contents | Reliability |
 |---|---|---|
-| docs/Algorithms.md | Detailed report of the math and algorithms used across the project (kinematics, IK modes, pick/place planning, parsing, control, bridge, tests/training). | Current maintainer report (this update). |
+| docs/Algorithms.md | Detailed report of the math and algorithms used across the project (kinematics, IK modes, pick/place planning, deterministic parsing and local coordinate IK, the Ollama tool agent, control, bridge, verification). | Current maintainer report (this update). |
 | docs/KINEMATICS_FK_IK.txt | Focused FK/IK derivation note for the arm model. | Current. |
-| mind/README.md | Brain runtime contract: local parser/coordinate IK, tools, safety rules, Ollama setup and tests | Current |
+| mind/README.md | Plain-language guide to `mind/`: local parser/coordinate IK, tools, safety rules, Ollama setup and tests | Current |
 | movements/README.md | Kinematics derivation, signed-radius reasoning, effective forearm | Current - equations, examples and reach values re-derived from source |
 | vision/README.md | Palm-pose IK control map, calibration, tuning and troubleshooting | Current - pinch-to-closure map corrected |
 | keyboard_control/README.md | Keyboard jog map, CLI/GUI options, simulator and safety notes | Current |

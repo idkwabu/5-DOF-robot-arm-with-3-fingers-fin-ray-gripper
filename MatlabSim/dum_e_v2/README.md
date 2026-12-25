@@ -77,7 +77,9 @@ only the base mesh placement, not the kinematic frames.
 
 The Python GUI does **not** talk to Simulink directly. It never names a block
 and it never sets a block parameter. Its whole contribution is to write six
-validated numbers to `D:\Dum-E\robot_state.json`. The MATLAB runner owns the
+validated numbers to `D:\Dum-E\robot_state.json` (in Command mode those poses come from
+`mind/` — local parser and coordinate IK, with the Ollama tool agent only on abstention;
+see `../../mind/README.md`). The MATLAB runner owns the
 wiring: `follow_dume_v2.m` reads that file, converts the numbers to CAD units,
 and `configureContinuousInputs()` decides which Simulink joint block receives
 each value.

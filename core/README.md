@@ -31,6 +31,9 @@ This folder contains the small shared primitives used by the GUI, language runti
 
 ## Design rules
 
+- `mind/mind.py` and `mind/tools.py` validate every angle and coordinate proposed by the
+  Ollama tool agent against `JOINT_LIMITS` here, then persist the resulting six-value pose
+  through `mind/robot_state.json` and `mind/robot_command.json`. See `../mind/README.md`.
 - Keep limits/validation in `robot_contract.py` (single source of truth).
 - Keep file writes atomic; readers may poll files while writers update them.
 - Do not add GUI/model/hardware-specific logic here unless it is truly shared.

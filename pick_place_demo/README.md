@@ -221,7 +221,7 @@ waypoint names, and real/fake IK-FK adapters so the test files stay focused.
 | --- | --- |
 | `movements/pick_place.py` | Pure sequence, zones, hover, roll, and frame builder. |
 | `movements/robot_arm.py` | FK/IK, joint limits, renderer, shared animation constants. |
-| `mind/mind.py` | `DEFAULT_STATE`, `save_pose_state()`, and state validation. |
+| `mind/mind.py` | `DEFAULT_STATE`, `save_pose_state()`, and state validation; also owns the deterministic parser, local coordinate IK and Ollama agent fallback for the GUI's Command mode (`mind/README.md`). |
 | `Dum-E.py` | Embeds the shared controller as the Pick & place mode. |
 | `Dum-E-2finger.py` | Embeds the same controller with a two-finger config. |
 | `motor_controller.py` | Reads the optional root state mirror when mirroring is enabled. |

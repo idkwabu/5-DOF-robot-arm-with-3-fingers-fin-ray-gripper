@@ -360,7 +360,7 @@ the previous pose is returned unchanged.
 | `movements/robot_arm.py` | Forward/inverse kinematics and joint-limit checks |
 | `robot_contract.py` | Shared joint limits |
 | `robot_state.json` | Root state file watched by `motor_controller.py` |
-| `mind/robot_state.json` | Mirrored state used by the GUI and brain |
+| `mind/robot_state.json` | Mirrored state used by the GUI and the language brain (`mind/README.md`) |
 
 ---
 

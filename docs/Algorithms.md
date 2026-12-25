@@ -28,7 +28,7 @@ This report is the detailed math/algorithm reference; the README files explain d
 | `core/` | Shared source-of-truth contracts and state/bridge plumbing. | Joint limits, gripper normalization, atomic JSON writes, state<->angle mapping, simulation bridge validation/publishing. |
 | `movements/` | Pure robot math/model/planning. | FK/IK, reachability, joint-limit checks, interpolation, gripper geometry, pick-place waypoint/frame planning. |
 | `gui/` | Reusable GUI primitives. | View-limit math, widgets, animation stepping, XYZ pose resolution/verification. |
-| `mind/` | Natural-language command pipeline with deterministic parser + Ollama tool agent. | Parser/resolver, tool schemas and validated handlers, command/state persistence, agent loop. `old_plan/` archives the retired classifier. |
+| `mind/` | Natural-language command pipeline with deterministic parser, local coordinate IK, and Ollama tool agent. | Parser/resolver, local FK/IK for 2/3-number coordinates, tool schemas and validated handlers, command/state persistence, agent loop. See `mind/README.md`; `old_plan/` archives the retired classifier. |
 | `vision/` | Camera-based hand control. | MediaPipe hand landmark extraction, calibration, Cartesian target mapping, IK solve, smoothing/rate limiting, pose writes. |
 | `keyboard_control/` | Keyboard teleop. | Key-state polling (CLI) / Tk key events (GUI), jog integration, clamping, atomic pose writes. |
 | `pick_place_demo/` | Pick-and-place UI/controller layer. | Map/3D rendering, click-to-plan/preview/run, dwell/timing, optional motor mirroring. |
@@ -43,11 +43,14 @@ This report is the detailed math/algorithm reference; the README files explain d
 ```mermaid
 flowchart LR
     A[User / sensor input] --> B{Mode}
-    B -->|Text| C[mind.mind\nparse + resolve]
+    B -->|Text| C[mind.mind\nparse + local FK/IK]
     B -->|Keyboard| D[keyboard_control\nheld-key jog]
     B -->|Hand vision| E[vision.hand_recognition\nfeatures -> pose]
     B -->|Pick & place| F[movements.pick_place\nwaypoints/frames]
 
+    C -->|abstain| C1[mind.agent + qwen3:8b\nThinking...]
+    C1 --> C2[mind.tools\nallow-list + validation]
+    C2 --> G
     C --> G[robot_state.json / robot_command.json]
     D --> G
     F --> H[movements.robot_arm\nFK / IK / interpolation]
@@ -83,7 +86,7 @@ This is a checklist-style map of the techniques used in the codebase, with where
 - **Atomic file persistence** (temp file + replace) with Windows lock retry/fallback (`core/state_io.py`, `replace_with_retry`).
 - **Schema-stable state mapping** between persisted keys and kinematic dataclasses (`core/state_utils.py`).
 - **Separation of planning, control, and I/O** (pure planner in `movements/pick_place.py`; GUI/controller/bridge layers inject solvers and handle side effects).
-- **Deterministic rule-based NLP parsing first** (regex/keyword extraction, explicit-number precedence, ambiguity guards) with an Ollama tool-calling agent fallback (`mind/mind.py`, `mind/agent.py`).
+- **Deterministic rule-based NLP parsing first** (regex/keyword extraction, explicit-number precedence, ambiguity guards, local FK/IK for bare coordinates) with an Ollama tool-calling agent fallback (`mind/mind.py`, `mind/agent.py`, `mind/tools.py`); see `mind/README.md`.
 - **Stateful command completion** (fill omitted joints from remembered pose; emit full absolute command/state).
 - **Smoothing/filtering for live control** (EMA), **deadbanding**, and **rate limiting** (vision/keyboard control loops).
 - **Calibration/rebaselining** for hand control (neutral pose capture, hand-loss grace, auto-recalibration on hand switch/return).
@@ -561,7 +564,9 @@ flowchart TD
 
 ## 8. Natural-language pipeline (`mind/mind.py`)
 
-The language layer turns text into a validated command/state update. It uses deterministic parsing first, then local-model fallback.
+The language layer turns text into a validated command/state update. It uses deterministic
+parsing and local coordinate IK first, then an Ollama `qwen3:8b` tool-agent fallback on
+abstention. See `mind/README.md` for the plain-language walkthrough of this pipeline.
 
 ### 8.1 Normalization
 
@@ -586,16 +591,22 @@ Direction presets (`DIRECTION_PRESETS`) define the joint targets and also drive 
 
 ### 8.3 Local command construction
 
-`build_local_command(prompt)` priority:
-1. stop command
-2. safe bare coordinates -> local FK/IK
-3. explicit numeric overrides -> `turn` + inferred/default direction
-4. gripper-only command -> `turn`
-5. bare middle or bare direction -> movement command
-6. movement verb + direction -> `move`/`turn`/`tilt` (coerced by `coerce_action`)
-7. bare control word -> `home`/`status`/`help`
+`build_local_command(prompt)` returns on the first matching rule, in this order:
+1. **Stop** — `is_stop_request(...)`, with `STOP_NEGATED` guarding "don't stop".
+2. **Coordinates** — safe 2/3-number or labeled `x/y/z` targets, solved locally via FK/IK
+   (see below).
+3. **Bare hard turn** — "all the way left", "hard left" (no turn verb).
+4. **Bare middle** — "middle", "center", "straight ahead" (no turn verb); resets only `base`.
+5. **Direction plus verb** — `turn`/`tilt`/`move` with an action verb, bare hard turn, or
+   bare middle; `coerce_action(...)` forces `turn` when explicit numeric overrides exist.
+6. **Middle conflict** — a middle word beside a real left or right returns `None` so the
+   agent can resolve the genuinely ambiguous target.
+7. **Overrides with no direction** — gripper open/close, "set joint 2 to 45".
+8. **Bare control word** — `home`/`status`/`help`, tried last so a prompt that also has a
+   direction or a number still moves.
+9. **`None`** — abstain; an unsolvable coordinate target also abstains here.
 
-`coerce_action(...)` forces `turn` when explicit numeric overrides exist.
+On abstention the CLI/GUI show only `Thinking...` before the agent starts.
 
 Coordinate extraction accepts exactly three numbers as `x,y,z` in mm, two numbers as
 `x,y` with `z` taken from the current grip point via FK, or explicit `x/y/z` labels.
@@ -780,7 +791,7 @@ The GUI files mostly orchestrate rendering and user interaction, but they includ
 ### 12.1 Automated tests (algorithm checks)
 
 - `tests/test_robot_arm.py`: FK/IK round trips, reachability, limits, interpolation, gripper geometry/clearance behavior.
-- `tests/test_resolver.py`: parser/resolver/state behavior and command resolution rules.
+- `tests/test_resolver.py`: parser/resolver/state behavior, bare 2/3-number coordinate IK, labeled `x/y/z`, down-first/auto wrist selection, and command resolution rules.
 - `tests/test_mind_tools.py`: tool allow-list, argument validation, joint limits, reach/IK round trips and single-motion commands.
 - `tests/test_agent.py`: Ollama tool loop with a fake client; step cap, read-only calls, one-motion guard and error fallback.
 - `tests/test_dume_runtime.py`: runtime/command handling behavior around the Dum-E app/mind integration.
@@ -790,6 +801,8 @@ The GUI files mostly orchestrate rendering and user interaction, but they includ
 - `tests/test_view_limits.py`: view bound/grid/zoom math.
 
 ### 12.2 Tool-agent workflow (`mind/`)
+
+See `mind/README.md` for the plain-language overview of the same flow.
 
 - `agent_system_prompt.txt`: the model's role, safety rules, frame conventions and one-motion contract.
 - `ollama_client.py`: starts Ollama if needed, verifies `qwen3:8b`, and provides the shared chat wrapper.
