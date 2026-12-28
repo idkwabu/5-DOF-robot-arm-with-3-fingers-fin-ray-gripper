@@ -17,8 +17,8 @@ mind/old_plan/dum-e-qwen3-merged/
 # current architecture and flags stale sub-docs.
 explain.txt
 
-# MediaPipe Tasks hand model, downloaded and cached on first gesture run.
-vision/hand_landmarker.task
+# MediaPipe Tasks hand model, downloaded and cached on first hand-following run.
+hand_following/hand_landmarker.task
 
 # Runtime state written by the app on every run. Machine-specific, not source.
 mind/robot_state.json

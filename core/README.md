@@ -1,6 +1,6 @@
 # `core/` — shared contracts and state helpers
 
-This folder contains the small shared primitives used by the GUI, language runtime, keyboard/vision controllers, pick-and-place code, and bridges. It has no hardware or UI dependencies.
+This folder contains the small shared primitives used by the GUI, language runtime, keyboard and hand-following controllers, pick-and-place code, and bridges. It has no hardware or UI dependencies.
 
 ## Files
 

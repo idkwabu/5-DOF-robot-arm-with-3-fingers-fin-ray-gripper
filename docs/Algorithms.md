@@ -13,7 +13,7 @@ It is maintainer-facing and grounded in the current code. Function/file referenc
 | Pick-and-place planning | `movements/pick_place.py`, `pick_place_demo/*` |
 | Natural-language brain | `mind/mind.py`, `mind/agent.py`, `mind/tools.py`, `mind/agent_system_prompt.txt` |
 | Keyboard control | `keyboard_control/keyboard_control.py`, `keyboard_control/keyboard_gui*.py` |
-| Hand/vision control | `vision/hand_recognition.py` |
+| Hand/vision control | `hand_following/features.py`, `hand_following/mapping.py`, `hand_following/controller.py`, `hand_following/camera.py`, `hand_following/hand_recognition.py` |
 | Hardware / bridge | `motor_controller.py`, `actual_application/motor_control/`, `core/simulation_bridge.py` |
 | GUI / adapters / view math | `gui/*.py`, `dume_compat.py`, `Dum-E.py`, `Dum-E-2finger.py` |
 | Tests / agent workflow | `tests/test_resolver.py`, `tests/test_mind_tools.py`, `tests/test_agent.py`, `tests/*` |
@@ -29,7 +29,7 @@ This report is the detailed math/algorithm reference; the README files explain d
 | `movements/` | Pure robot math/model/planning. | FK/IK, reachability, joint-limit checks, interpolation, gripper geometry, pick-place waypoint/frame planning. |
 | `gui/` | Reusable GUI primitives. | View-limit math, widgets, animation stepping, XYZ pose resolution/verification. |
 | `mind/` | Natural-language command pipeline with deterministic parser, local coordinate IK, and Ollama tool agent. | Parser/resolver, local FK/IK for 2/3-number coordinates, tool schemas and validated handlers, command/state persistence, agent loop. See `mind/README.md`; `old_plan/` archives the retired classifier. |
-| `vision/` | Camera-based hand control. | MediaPipe hand landmark extraction, calibration, Cartesian target mapping, IK solve, smoothing/rate limiting, pose writes. |
+| `hand_following/` | Camera-based hand control. | MediaPipe hand landmark extraction, neutral wrist/pinch calibration, direct screen-to-joint position mapping, neutral-anchored wrist offsets, stem-down `joint3`, time-based smoothing/rate limiting, pose writes. |
 | `keyboard_control/` | Keyboard teleop. | Key-state polling (CLI) / Tk key events (GUI), jog integration, clamping, atomic pose writes. |
 | `pick_place_demo/` | Pick-and-place UI/controller layer. | Map/3D rendering, click-to-plan/preview/run, dwell/timing, optional motor mirroring. |
 | `actual_application/` | Embedded firmware. | ESP32 serial parser, CAN servo commands, PWM gripper, watchdog/feedback. |
@@ -45,7 +45,7 @@ flowchart LR
     A[User / sensor input] --> B{Mode}
     B -->|Text| C[mind.mind\nparse + local FK/IK]
     B -->|Keyboard| D[keyboard_control\nheld-key jog]
-    B -->|Hand vision| E[vision.hand_recognition\nfeatures -> pose]
+    B -->|Hand pose| E[hand_following\ndirect joint mapping]
     B -->|Pick & place| F[movements.pick_place\nwaypoints/frames]
 
     C -->|abstain| C1[mind.agent + qwen3:8b\nThinking...]
@@ -54,7 +54,7 @@ flowchart LR
     C --> G[robot_state.json / robot_command.json]
     D --> G
     F --> H[movements.robot_arm\nFK / IK / interpolation]
-    E --> H
+    E --> G
     H --> G
     G --> I[motor_controller.py\nvalidate + serial degrees]
     G --> J[core.simulation_bridge.py]
@@ -88,7 +88,7 @@ This is a checklist-style map of the techniques used in the codebase, with where
 - **Separation of planning, control, and I/O** (pure planner in `movements/pick_place.py`; GUI/controller/bridge layers inject solvers and handle side effects).
 - **Deterministic rule-based NLP parsing first** (regex/keyword extraction, explicit-number precedence, ambiguity guards, local FK/IK for bare coordinates) with an Ollama tool-calling agent fallback (`mind/mind.py`, `mind/agent.py`, `mind/tools.py`); see `mind/README.md`.
 - **Stateful command completion** (fill omitted joints from remembered pose; emit full absolute command/state).
-- **Smoothing/filtering for live control** (EMA), **deadbanding**, and **rate limiting** (vision/keyboard control loops).
+- **Smoothing/filtering for live control** (EMA), **deadbanding**, and **rate limiting** (hand-following/keyboard control loops).
 - **Calibration/rebaselining** for hand control (neutral pose capture, hand-loss grace, auto-recalibration on hand switch/return).
 - **Mode-specific safety/feasibility gating** (IK solve + joint-limit checks + reachability checks before accepting poses/waypoints).
 - **Bridge/event protocol validation** for simulation messages (schema/type/range checks before publish).
@@ -664,7 +664,7 @@ flowchart TD
     L --> M[save_state + save_command]
 ```
 
-## 9. Keyboard and vision control algorithms
+## 9. Keyboard and hand-following control algorithms
 
 ### 9.1 Keyboard jogging (`keyboard_control/keyboard_control.py`)
 
@@ -698,37 +698,60 @@ flowchart TD
     H --> I
 ```
 
-### 9.2 Hand vision mapping (`vision/hand_recognition.py`)
+### 9.2 Hand-following mapping (`hand_following/`)
+
+Modules: `features.py` (pure landmark measurements), `mapping.py` (pure direct
+joint mapper), `controller.py` (calibration, hand selection, smoothing, state writes),
+`camera.py` (OpenCV/MediaPipe capture and overlay), `hand_recognition.py` (CLI).
+
+This controller uses **direct joint control**, not a Cartesian grip-point target or
+an IK solve. Each frame maps hand features straight to the six canonical state keys
+in `core/robot_contract.py` (`JOINT_LIMITS`), so every commanded angle is bounded
+by construction and there is no unreachable-target hold state.
+
+Display coordinates: `view_x = 1 - palm_x` for the default horizontally mirrored
+preview (`--no-mirror` uses `palm_x`), and `view_y = palm_y` with `0` at the top
+and `1` at the bottom. With the defaults (`base` 180° → -180° left-to-right,
+`joint1` 180° → 0° top-to-bottom), each hand axis maps as follows:
+
+| Hand motion | State key | Rule |
+|---|---|---|
+| Screen left ↔ right | `base` | Absolute: `base_min + view_x * (base_max - base_min)` |
+| Screen up ↔ down | `joint1` | Absolute: `joint1_min + view_y * (joint1_max - joint1_min)` |
+| Wrist bend up ↔ down | `joint2` | Baseline + `signed_angle(normal, neutral.normal, X_AXIS) * joint2_gain` |
+| — | `joint3` | Stem down: `clamp(STEM_DOWN_ANGLE_DEG - joint1 - joint2)` = `-90 - joint1 - joint2` |
+| Wrist roll left ↔ right | `gripper_roll` | Baseline + `signed_angle(normal, neutral.normal, feature.axis) * roll_gain` |
+| Thumb-index pinch | `gripper` | Normalized closure `0` (open) → `1` (closed), unchanged |
+
+`joint2_gain` and `roll_gain` are signed CLI flags (negative inverts direction);
+the wrist offsets and gripper are anchored to the neutral hand captured at
+calibration, added to the arm pose captured at that moment (`baseline`). `base`
+and `joint1` are absolute functions of screen position and ignore the neutral
+hand. `STEM_DOWN_ANGLE_DEG = -90` is imported from `movements/robot_arm.py`: it
+is the world-frame condition `joint1 + joint2 + joint3 == -90°` used by the
+`joint3="down"` IK mode, here enforced algebraically with no IK. `joint3` is
+recomputed every frame after `joint2` and clamped to `[-120°, 120°]`, so at
+extreme `joint1`/`joint2` combinations the stem cannot stay perfectly vertical.
 
 Pipeline (runtime):
-1. **Capture & detect** landmarks (`HandTracker`) from webcam (MediaPipe task model).
-2. **Feature extraction** (`extract_features`):
-   - palm center `(x,y)` from wrist/index/middle MCP average
-   - apparent hand size (wrist to middle MCP distance)
-   - palm normal and forearm axis (3D vectors)
-   - wrist pitch angle
-   - finger spread ratio and pinch ratio
-3. **Calibration** (`Calibration`): sample home/open/closed hand poses to set ranges/centers.
-4. **Feature-to-target mapping** (`map_features_to_pose`):
-   - normalize features to `[-1,1]` (with deadzones)
-   - map to base/joint1/joint2/joint3/gripper targets
-   - optional relative mode (delta from capture reference)
-   - optional wrist-pitch blend into joint2/joint3
-   - build a 3D target and solve IK (`inverse_kinematics`) when position mapping is active
-   - blend toward home on low-confidence / lost-hand frames
-   - clamp to limits
-5. **Smoothing** (`Smoother`): EMA smoothing + per-joint max step-per-second + lost-frame decay.
-6. **Persistence**: write `robot_state.json` (and optional mirror) atomically when pose changes.
+1. **Capture & detect** landmarks (`CameraBackend`) from webcam (MediaPipe task model); pick the highest-confidence hand.
+2. **Feature extraction** (`extract_features`): palm center `(x, y)` from wrist and four MCP points, 2D and 3D wrist-to-middle-MCP apparent sizes, 3D palm normal, forearm axis, and thumb-index pinch ratio normalized by hand size.
+3. **Calibration** (`HandFollower.finish_calibration`): average a short neutral-hand window for wrist/pinch reference (`calibration.neutral`) and read the current arm pose (`calibration.baseline`). No FK/IK anchor is computed.
+4. **Direct joint mapping** (`direct_position_angles`, `wrist_angles`, `stem_down_joint3`, `gripper_closure`, `map_features_to_pose`): screen position sets absolute `base`/`joint1`; palm-normal pitch and roll about the forearm axis offset `joint2`/`gripper_roll` from the baseline; `joint3 = -90 - joint1 - joint2` keeps the stem down; pinch sets normalized gripper closure. Every value is clamped to `JOINT_LIMITS`. A missing hand holds `current`.
+5. **Tracking & smoothing** (`HandFollower.step`, `Smoother`): hand-loss grace, hand-swap rebaselining, pause/resume (`space`), external state-file arbitration, deadband, EMA and elapsed-time-based per-joint rate limiting.
+6. **Persistence**: `PoseRateLimiter` gates 20 Hz writes; `write_pose_files` atomically writes `robot_state.json` and its `mind/robot_state.json` mirror only when the pose changed.
 
 ```mermaid
 flowchart TD
     A[Camera frame] --> B[Hand landmarks]
     B --> C[Extract geometric features]
-    C --> D[Normalize with calibration/deadzone]
-    D --> E[Map to joint/XYZ targets]
-    E --> F[IK solve + confidence blending]
-    F --> G[Smooth + rate limit + clamp]
-    G --> H[Atomic state write]
+    C --> D[Neutral wrist/pinch calibration + baseline pose]
+    D --> E[Screen x/y -> absolute base, joint1]
+    E --> F[Wrist pitch/roll -> joint2, gripper_roll offsets]
+    F --> G[joint3 = -90 - joint1 - joint2, stem down]
+    G --> H[Pinch -> gripper closure, clamp to JOINT_LIMITS]
+    H --> I[Deadband + EMA + dt rate limit]
+    I --> J[Poll-gated atomic state write]
 ```
 
 ## 10. Hardware and simulation bridge

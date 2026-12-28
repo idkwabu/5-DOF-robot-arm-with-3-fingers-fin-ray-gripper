@@ -4,6 +4,7 @@
     "mind",
     "movements",
     "keyboard_control",
+    "hand_following",
     "."
   ],
   "include": [
@@ -52,7 +53,14 @@
     "pick_place_demo/pick_place_gui.py",
     "keyboard_control/keyboard_control.py",
     "keyboard_control/keyboard_gui.py",
-    "keyboard_control/keyboard_gui_support.py"
+    "keyboard_control/keyboard_gui_support.py",
+    "hand_following/__init__.py",
+    "hand_following/__main__.py",
+    "hand_following/hand_recognition.py",
+    "hand_following/features.py",
+    "hand_following/mapping.py",
+    "hand_following/controller.py",
+    "hand_following/camera.py"
   ],
   "exclude": [
     "mind/old_plan",

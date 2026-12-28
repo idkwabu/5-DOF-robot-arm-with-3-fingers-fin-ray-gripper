@@ -47,7 +47,7 @@ Read this section before assuming any of the above works on hardware.
 | Ollama tool agent | Working with `qwen3:8b`; requires Ollama running locally; slower than the parser |
 | **Hardware / motors** | ESP32 + native CubeMars CAN controls five AK V3 actuators; an MG996R handles the gripper. Bench calibration is required. |
 | **"Fin-ray" gripper** | **Kinematic only.** Three rigid *curled* fingers (a circular arc of fixed curvature — no joint along a finger). No tendons, no underactuation, no compliant elements. The opening swings the whole finger and is animated, but never changes the reach. |
-| Hand / gesture recognition | Working. `vision/hand_recognition.py` maps palm pose to continuous IK control and writes `robot_state.json`. The old `features_macro/hand_recognition.py` placeholder was removed. |
+| Hand / gesture recognition | Working. `hand_following/` maps screen position and wrist orientation directly to joint angles (stem-down `joint3`, no IK) and writes `robot_state.json`. The old `features_macro/hand_recognition.py` placeholder was removed. |
 | Keyboard control | Working on Windows. `keyboard_control/keyboard_control.py` jogs the six state values with held keys. |
 
 The repository name says "fin-ray" because that is the intended end state. What exists
@@ -157,7 +157,7 @@ unchanged and the CLI/GUI reports the exact fix (`ollama serve` / `ollama pull q
 | `python mind/mind.py` | The brain on its own, as a CLI. Useful for debugging the pipeline |
 | `python gui/robot_arm_gui.py` | Kinematics sandbox: sliders, FK/IK, reach envelope |
 | `python gui/robot_arm_2finger_gui.py` | Same kinematics sandbox with two symmetric fingers (same dimensions) |
-| `python vision/hand_recognition.py` | Continuous palm-pose IK control from a webcam |
+| `python hand_following/hand_recognition.py` | Continuous direct-joint hand control from a webcam (`python -m hand_following` also works) |
 | `python keyboard_control/keyboard_control.py` | Continuous keyboard jog control on Windows |
 | `python keyboard_control/keyboard_gui.py` | Tkinter keyboard simulator with the same 3D renderer as `movements` |
 
@@ -248,7 +248,7 @@ only `Thinking...`.
 | `Dum-E-2finger.py` | Launches the main GUI with the same parser and kinematics, configured for two symmetrical fingers via `RobotConfig(gripper_fingers=2)`. |
 | `dume_compat.py` | Shared legacy Dum-E config, kinematics and renderer adapters over `movements/robot_arm.py`; re-exported by `Dum-E.py` so older scripts keep working. |
 | `core/state_utils.py` | Shared conversion between persisted six-value robot state and `JointAngles`, used by the GUI, keyboard simulator and pick-place controller. |
-| `core/state_io.py` | Shared atomic JSON writer used by the state-file writers in the GUI, CLI, keyboard and vision controllers. |
+| `core/state_io.py` | Shared atomic JSON writer used by the state-file writers in the GUI, CLI, keyboard and hand-following controllers. |
 | `core/robot_contract.py` | Shared joint-limit contract imported by the GUI, CLI brain, and kinematics module. |
 | `mind/mind.py` | Parser, resolver, state files, CLI and the GUI-facing `ask_agent_command()` adapter. |
 | `mind/__init__.py` | Makes `mind` a package so `mind.agent` and `mind.tools` can be imported alongside the parser. |
@@ -1133,7 +1133,7 @@ Trust the source code over any document for numeric values.
 
 The old `features_macro/hand_recognition.py` placeholder was a 0-byte file with no
 MediaPipe, OpenCV or gesture logic. Gesture control now lives in
-`vision/hand_recognition.py`.
+`hand_following/hand_recognition.py`.
 
 ### 6. `explain.txt` has been removed
 
@@ -1204,7 +1204,7 @@ The root contains the runnable entry points, the shared state/bridge files, and 
 | movements/ | Kinematics, interpolation, gripper math, pick-place planner. | See movements/README.md. |
 | gui/ | Tk/Matplotlib GUI widgets, view limits, animation and pose helpers. | See gui/README.md. |
 | mind/ | Parser, Ollama tool agent, validated tools and CLI; `old_plan/` archives the retired classifier. | See mind/README.md. |
-| vision/ | Webcam hand-pose IK controller. | See vision/README.md. |
+| hand_following/ | Webcam direct-joint hand controller. | See hand_following/README.md. |
 | keyboard_control/ | Keyboard jog controller and simulator. | See keyboard_control/README.md. |
 | pick_place_demo/ | Shared pick-and-place GUI/controller/tests/calculation notes. | See pick_place_demo/README.md. |
 | actual_application/ | Embedded firmware (ESP32 + CubeMars CAN + MG996R PWM). | See actual_application/README.md. |
@@ -1226,7 +1226,7 @@ Generated/local-only directories such as .venv/, __pycache__/, .git/, and model 
 | docs/KINEMATICS_FK_IK.txt | Focused FK/IK derivation note for the arm model. | Current. |
 | mind/README.md | Plain-language guide to `mind/`: local parser/coordinate IK, tools, safety rules, Ollama setup and tests | Current |
 | movements/README.md | Kinematics derivation, signed-radius reasoning, effective forearm | Current - equations, examples and reach values re-derived from source |
-| vision/README.md | Palm-pose IK control map, calibration, tuning and troubleshooting | Current - pinch-to-closure map corrected |
+| hand_following/README.md | Direct-joint control map, stem-down `joint3`, calibration, tuning and troubleshooting | Current - modular direct-joint controller |
 | keyboard_control/README.md | Keyboard jog map, CLI/GUI options, simulator and safety notes | Current |
 | mind/agent_system_prompt.txt | The agent's exact role, safety rules and frame conventions | Source of truth for tool use |
 | mind/old_plan/README.md | Why the Qwen3-0.6B pipeline is archived | Historical only |
