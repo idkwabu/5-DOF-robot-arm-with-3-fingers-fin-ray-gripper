@@ -325,6 +325,9 @@ class PickPlaceController:
         self.last_bridge_message: dict[str, Any] | None = None
         self._state_write_limiter = PoseRateLimiter(0.05)
         self._last_live_pose: dict[str, float] | None = None
+        self._blit_bg: Any = None
+        self._blit_key: tuple[Any, ...] | None = None
+        self._blit_artists: list[Any] = []
 
     @property
     def reach_radius(self) -> float:
@@ -473,10 +476,146 @@ class PickPlaceController:
         draw_reachability_map(self.map_ax, self.spawn_xy, outer_radius=self.reach_radius)
         self.map_canvas.draw_idle()
 
+    def _animated_artists(self) -> list[Any]:
+        """Dynamic Matplotlib artists updated during pick-and-place frames."""
+        view = self.view
+        artists: list[Any] = []
+        for name in (
+            "_link_tubes",
+            "_chain",
+            "_joints",
+            "_finger_paths",
+            "_finger_tips",
+            "_finger_tubes",
+            "_wrist_sleeve",
+            "_grip",
+            "_target",
+            "_ball",
+            "_title",
+        ):
+            artist = getattr(view, name, None)
+            if artist is not None:
+                artists.append(artist)
+        for item in getattr(view, "_joint_hubs", ()):
+            hub = item[0] if isinstance(item, tuple) else item
+            if hub is not None:
+                artists.append(hub)
+        return artists
+
+    def _blit_supported(self) -> bool:
+        ax = getattr(self.view, "ax", None)
+        return (
+            ax is not None
+            and hasattr(self.canvas, "copy_from_bbox")
+            and hasattr(self.canvas, "restore_region")
+            and hasattr(self.canvas, "blit")
+            and hasattr(self.canvas, "figure")
+            and bool(self._animated_artists())
+        )
+
+    def _current_blit_key(self) -> tuple[Any, ...]:
+        ax = self.view.ax
+        fig = self.canvas.figure
+        return (
+            getattr(ax, "elev", None),
+            getattr(ax, "azim", None),
+            getattr(ax, "roll", None),
+            tuple(fig.bbox.bounds),
+        )
+
+    def _cancel_pending_idle_draw(self) -> None:
+        """Cancel any queued TkAgg draw_idle callback that would erase a blit."""
+        idle_id = getattr(self.canvas, "_idle_draw_id", None)
+        if idle_id is not None:
+            try:
+                self.root.after_cancel(idle_id)
+            except (tk.TclError, AttributeError):
+                pass
+            try:
+                self.canvas._idle_draw_id = None
+            except AttributeError:
+                pass
+
+    def _capture_blit_bg(self) -> None:
+        if not self._blit_supported():
+            self._blit_bg = None
+            self._blit_key = None
+            return
+        self._cancel_pending_idle_draw()
+        artists = self._animated_artists()
+        for artist in artists:
+            artist.set_animated(True)
+        self._blit_artists = artists
+        # Render into the offscreen Agg buffer without painting the arm-free
+        # background onto the Tk widget (avoiding a blank flash on Run).
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        FigureCanvasAgg.draw(self.canvas)
+        self._blit_bg = self.canvas.copy_from_bbox(self.canvas.figure.bbox)
+        self._blit_key = self._current_blit_key()
+
+    def _end_blit(self) -> None:
+        artists = self._blit_artists
+        self._blit_bg = None
+        self._blit_key = None
+        self._blit_artists = []
+        for artist in artists:
+            artist.set_animated(False)
+        if artists:
+            self.canvas.draw_idle()
+
+    def _draw_pose_no_idle(self, angles: ra.JointAngles, opening: float | None) -> None:
+        """Call draw_pose without letting its internal draw_idle erase a blit."""
+        if not hasattr(self.canvas, "draw_idle"):
+            self.draw_pose(angles, opening)
+            return
+        saved = self.canvas.draw_idle
+        self.canvas.draw_idle = lambda: None
+        try:
+            self.draw_pose(angles, opening)
+        finally:
+            self.canvas.draw_idle = saved
+
     def draw_frame(self, frame: pp.Frame) -> None:
         self.view.draw_pick_place(zones=ZONES, ball=frame.ball, ball_radius=frame.ball_radius)
+        if self._blit_bg is not None and self._blit_supported():
+            key = self._current_blit_key()
+            if key != self._blit_key:
+                self._capture_blit_bg()
+            self._draw_pose_no_idle(frame.angles, frame.opening)
+            ax = self.view.ax
+            bbox = self.canvas.figure.bbox
+            self.canvas.restore_region(self._blit_bg)
+            # In mplot3d, Axes3D.draw() normally calls do_3d_projection() on
+            # every Poly3DCollection before draw(). When blitting via
+            # ax.draw_artist(), project them explicitly and sort by zorder
+            # (matching Axes3D.draw()'s layering so _joints stay under hubs).
+            draw_queue: list[tuple[float, float, int, Any]] = []
+            for order, artist in enumerate(self._blit_artists):
+                if not artist.get_visible():
+                    continue
+                if artist is getattr(self.view, "_title", None):
+                    draw_queue.append((float("inf"), 0.0, order, artist))
+                    continue
+                proj = getattr(artist, "do_3d_projection", None)
+                if callable(proj):
+                    try:
+                        depth = float(proj())
+                    except TypeError:
+                        depth = float(proj(self.canvas.get_renderer()))
+                else:
+                    depth = 0.0
+                draw_queue.append((float(artist.get_zorder()), -depth, order, artist))
+            draw_queue.sort(key=lambda item: (item[0], item[1], item[2]))
+            for _zorder, _neg_depth, _order, artist in draw_queue:
+                ax.draw_artist(artist)
+            self.canvas.blit(bbox)
+            return
         self.draw_pose(frame.angles, frame.opening)
-        self.canvas.draw_idle()
+        draw_now = getattr(self.canvas, "draw", None)
+        if callable(draw_now):
+            draw_now()
+        else:
+            self.canvas.draw_idle()
 
     # -- selection ------------------------------------------------------
     def prepare(
@@ -601,7 +740,16 @@ class PickPlaceController:
         if self.spawn_xy is None or not self.frames or self.running:
             return
         # Keep spawn point + session radius; reroll drop for each run.
-        if not self.preview_selected():
+        if hasattr(self.canvas, "draw_idle"):
+            saved_idle = self.canvas.draw_idle
+            self.canvas.draw_idle = lambda: None
+            try:
+                prepared = self.preview_selected()
+            finally:
+                self.canvas.draw_idle = saved_idle
+        else:
+            prepared = self.preview_selected()
+        if not prepared:
             return
         self.running = True
         self.frame_index = 0
@@ -615,6 +763,7 @@ class PickPlaceController:
         self.stop_btn.configure(state="normal")
         self.clear_btn.configure(state="disabled")
         self.status.set("Running pick-and-place sequence...")
+        self._capture_blit_bg()
         try:
             first = self.frames[0]
             if self.waypoints:
@@ -727,14 +876,12 @@ class PickPlaceController:
         self.draw_frame(self.frames[index])
 
         # Walk crossed frames so waypoint writes/publishes are never skipped.
+        # Only publish the latest live (non-waypoint) frame below instead of
+        # rewriting simulation_bridge.json for every skipped frame.
         while self.frame_index <= index:
             frame = self.frames[self.frame_index]
             if frame.pose is not None and self.running:
                 self._publish_waypoint(frame)
-                if not self.running:
-                    return
-            elif frame.pose is None and self.running:
-                self._publish_live_frame(frame)
                 if not self.running:
                     return
             self.frame_index += 1
@@ -762,7 +909,9 @@ class PickPlaceController:
                 1, self.run_tick - initial_hold_frames
             ) * frame_interval
         delay_ms = max(0.0, (next_at - time.perf_counter()) * 1000.0)
-        self.after_job = self.root.after(int(delay_ms), self.after_fired)
+        # Always yield at least 1 ms so Tk processes idle canvas repaints
+        # (draw_idle) between slow 3D frames instead of starving in after(0).
+        self.after_job = self.root.after(max(1, int(delay_ms)), self.after_fired)
 
     def after_fired(self) -> None:
         self.after_job = None
@@ -814,6 +963,7 @@ class PickPlaceController:
         self.running = False
         self.run_started_at = None
         self.run_tick = 0
+        self._end_blit()
         if cancel_after and self.after_job is not None:
             try:
                 self.root.after_cancel(self.after_job)
