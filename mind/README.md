@@ -13,26 +13,17 @@ intelligence is split into two jobs:
 
 In short: **the model suggests intent; local code owns the numbers.**
 
-```
-You type a sentence
-        |
-        v
-  mind.py: build_local_command()          <-- fast path, no Ollama, instant
-        |  stop / direction / joint / gripper / control
-        |  bare 2 or 3 numbers -> FK + IK locally (down wrist, then auto)
-        |
-        | None (parser is not sure; CLI/GUI show only "Thinking...")
-        v
-  agent.py + ollama_client.py             <-- lazy Ollama qwen3:8b tool loop
-        |  reads current pose, calls only allow-listed tools
-        v
-  tools.py: validated handlers            <-- checks every number, joint limit, reach
-        |
-        v
-  mind.py: resolve_command() -> save_state() + save_command()
-        |
-        v
-  robot_state.json  (memory)   +   robot_command.json  (output pose)
+```mermaid
+flowchart TD
+    U[User sentence] --> P[mind.py: build_local_command]
+    P -->|recognized wording or local FK and IK| R[mind.py: resolve_command]
+    P -->|parser abstains| A[agent.py and ollama_client.py: qwen3:8b tool loop]
+    A --> T[Allow-listed tools read current pose]
+    T --> V[tools.py validates values, limits and reach]
+    V --> R
+    R --> S[save_state and save_command]
+    S --> M[robot_state.json remembered pose]
+    S --> C[robot_command.json output pose]
 ```
 
 ## What happens to a sentence, step by step

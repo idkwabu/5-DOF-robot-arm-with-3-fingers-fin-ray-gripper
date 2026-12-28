@@ -1117,17 +1117,14 @@ pose is recovered for front-facing inputs.
 
 ### 12.11 The three interfaces (one brain, three faces)
 
-```
-                     ┌─────────────────────────────┐
-   python robot_arm.py  │  robot_arm.py (math core)  │
-     (text menu)        │  FK · IK · reach · limits  │  python gui/gui/robot_arm_gui.py
-   cli() ───────────────►  · verify · plot            │◄────────────── (tkinter app)
-                     │  RobotArm facade             │   5 tabs, same draw_robot
-                     └─────────────────────────────┘
-                                 │
-                          draw_robot(ax, ...)    ← one renderer, three places:
-                          plot_robot() (CLI window)
-                          FigureCanvasTkAgg (GUI)
+```mermaid
+flowchart TD
+    CLI[python robot_arm.py text menu] --> CORE[movements/robot_arm.py math core and RobotArm facade]
+    GUI[python gui/robot_arm_gui.py Tk application] --> CORE
+    CORE --> FK[FK, IK, reach, limits and verification]
+    CORE --> DRAW[draw_robot renderer]
+    DRAW --> PLOT[plot_robot CLI window]
+    DRAW --> CANVAS[FigureCanvasTkAgg GUI]
 ```
 
 The GUI's five tabs map exactly onto the core: **FK**, **IK**,

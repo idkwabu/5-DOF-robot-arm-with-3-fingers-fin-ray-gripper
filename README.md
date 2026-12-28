@@ -212,29 +212,21 @@ python -m unittest discover -s tests -p "test_*.py"
 
 Three subsystems. They share one angle contract and are otherwise independent.
 
-```
-   natural language
-          |
-   +------+------+
-   |             |
-Dum-E.py     mind/mind.py          <- parser + CLI
-(Tkinter      (same parser,
- + 3D view)    agent fallback)
-   |             |
-   +------+------+
-          |
-   +------+------+
-   |             |
-parser       mind/agent.py         <- Ollama qwen3:8b tool loop
-(local,        |
- instant)      +-> mind/tools.py   <- allow-listed, validated handlers
-                  |
-                  +-> movements/robot_arm.py (FK / IK / reach)
-                  +-> core/robot_contract.py (joint limits)
-          |
-   joint angles and opening (base, joint1, joint2, joint3, gripper_roll, gripper)
-          |
-   mind/robot_command.json         <- the contract
+```mermaid
+flowchart TD
+    U[User command] --> H[Dum-E.py GUI or mind/mind.py CLI]
+    H --> P[Deterministic parser and local coordinate IK]
+    P -->|recognized| R[Validated six-value pose]
+    P -->|abstains| A[Ollama qwen3:8b agent]
+    A --> T[Allow-listed tools with argument validation]
+    T --> K[movements/robot_arm.py FK, IK and reach]
+    K --> C[core/robot_contract.py joint limits]
+    C --> R
+    R --> F[Frontend-specific output]
+    F -->|state-writing modes| S[robot_state.json and mind/robot_state.json]
+    F -->|Hand following page| B[simulation_bridge.json]
+    S --> M[motor controller or MATLAB state-file followers]
+    B --> Q[sim_dume.m]
 ```
 
 The parser is the fast path, including local FK/IK for bare coordinate commands.
@@ -305,25 +297,15 @@ cannot drift on the contract.
 
 Implemented in `mind/mind.py` and imported by `Dum-E.py`, so both front ends use one resolver. For a plain-language walkthrough of the whole `mind/` folder, see [`mind/README.md`](mind/README.md).
 
-```
-input text
-    |
-    v
-[1] build_local_command()   deterministic parser
-    |                       -> presets / explicit values / control command
-    |                       -> 2 or 3 bare numbers: FK + IK locally
-    |                       -> action + direction, or None
-    |
-    | None  (parser abstains; CLI/GUI show "Thinking...")
-    v
-[2] mind/agent.py           Ollama qwen3:8b tool loop
-    |                       -> read tools, then at most one motion tool
-    |                       -> mind/tools.py validates every number
-    v
-[3] resolve_command()       validate, clamp, apply to state
-    |
-    v
-mind/robot_command.json     action, direction, six absolute joint values
+```mermaid
+flowchart TD
+    I[Input text] --> P[build_local_command: deterministic parser]
+    P -->|preset, explicit values, control command or local FK and IK| R[resolve_command: validate and clamp]
+    P -->|abstains; frontend shows Thinking| A[mind/agent.py with Ollama qwen3:8b]
+    A --> T[Read tools and at most one motion tool]
+    T --> V[mind/tools.py validates arguments]
+    V --> R
+    R --> O[mind/robot_command.json: action, direction and six joint values]
 ```
 
 ### Parser precedence

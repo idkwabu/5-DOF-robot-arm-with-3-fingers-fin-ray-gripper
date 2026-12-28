@@ -40,14 +40,15 @@ Not covered:
 
 The dependency direction is deliberate:
 
-```text
-movements/pick_place.py        pure plan: waypoints + frames, no Tk/JSON/hardware
-        ↓
-pick_place_gui.py              shared presentation + stateful controller
-        ↓
-ball_pick_place_demo.py        thin standalone window
-        ↓
-Dum-E.py / Dum-E-2finger.py    embed the same controller as an app mode
+```mermaid
+flowchart TD
+    PLAN[movements/pick_place.py: pure waypoints and frames]
+    CTRL[pick_place_gui.py: shared presentation and stateful controller]
+    LAUNCH[ball_pick_place_demo.py: standalone window]
+    HOST[Dum-E.py and Dum-E-2finger.py: embedded app mode]
+    PLAN --> CTRL
+    CTRL --> LAUNCH
+    CTRL --> HOST
 ```
 
 `pick_place_gui.py` injects IK and FK into the pure planner, so the same sequence
