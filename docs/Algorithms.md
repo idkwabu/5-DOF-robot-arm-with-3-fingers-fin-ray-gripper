@@ -759,7 +759,7 @@ flowchart TD
     G --> H[Pinch -> gripper closure, clamp to JOINT_LIMITS]
     H --> I[Deadband + EMA + dt rate limit]
     I --> J{Frontend}
-    J -->|Dum-E GUI page| K[Shared 3D view + 20 Hz simulation bridge]
+    J -->|Dum-E GUI page| K[Shared 3D view + live latest-pose bridge]
     J -->|Standalone CLI| L[20 Hz atomic state files]
 ```
 
@@ -789,21 +789,28 @@ The AK drivers must be put into servo mode and have CAN status enabled with Cube
 
 ### 10.3 Simulation bridge (`core/simulation_bridge.py`)
 
-- `normalize_pose(...)`: validates required keys, normalizes gripper, clamps to `JOINT_LIMITS`.
-- `publish_message(...)`: atomically writes a JSON envelope (`schema`, `seq`, timestamps, pose, command, metadata).
-- `publish_pose(...)`: convenience wrapper around `publish_message`.
+- `normalize_pose(...)`: validates the six pose keys against `JOINT_LIMITS` and normalizes gripper closure.
+- `publish_message(...)`: atomically replaces the bridge JSON with a versioned event containing `event_type`, `timestamp_unix`, `pose_deg`, and source metadata. Pick & place events also carry their sequence and scene data.
+- `publish_pose(...)`: publishes the latest GUI pose as a `pose` event. The bridge is a latest-value mailbox; MATLAB does not replay a backlog.
+- `publish_stop(...)`: publishes a `stop` event so Simulink can end the current live run. Pick & place's `sequence_stopped` event has the same stop effect.
+
+`sim_dume.m` waits with Simulink time stationary while a live pose is unchanged. A changed pose starts a 10 ms quintic sampled every 2 ms; a newer pose replaces the target from the current kinematics. After the move settles, the S-function waits for the next angle change. The Simulink-PS converters derive derivatives with a 1 ms filter for the constrained joints. Simulation time, signal, state, and operating-point logging are disabled.
 
 ```mermaid
 flowchart LR
-    A[robot_state.json] --> B[Load + validate + normalize gripper]
-    B --> C[Signed joint degrees + MG996R degrees]
-    C --> D[Serial CSV line]
-    D --> E[ESP32 parse + calibrate + soft-limit]
-    E --> F[CubeMars servo CAN x5 + MG996R PWM]
-    F --> G[OK/FB/ERR acknowledgement]
-    A --> H[simulation_bridge.normalize_pose]
-    H --> I[Atomic bridge JSON envelope]
-    I --> J[Simulink/MATLAB/other consumer]
+    R[robot_state.json] --> S[Load + validate + normalize gripper]
+    S --> T[Motor controller]
+    T --> U[ESP32 parse + calibrate + soft-limit]
+    U --> V[CubeMars CAN x5 + MG996R PWM]
+    A[Dum-E GUI] -->|pose latest value| B[Atomic simulation bridge]
+    A -->|Stop| B
+    C[Pick & place] -->|ordered sequence events| B
+    B --> D{MATLAB S-function}
+    D -->|changed pose| E[10 ms quintic, sampled every 2 ms]
+    E --> F[Simscape pose converters]
+    F --> G[Robot mechanism]
+    D -->|waiting for next pose| H[Simulation time paused]
+    D -->|stop event| I[Stop Simulation block]
 ```
 
 ## 11. GUI / adapter algorithms (summary)
@@ -831,6 +838,8 @@ The GUI files mostly orchestrate rendering and user interaction, but they includ
 - `tests/test_keyboard_control.py`: key-jog integration/clamping/writes.
 - `tests/test_motor_controller.py`: degree mapping, channel map, validation, and echo behavior.
 - `tests/test_view_limits.py`: view bound/grid/zoom math.
+- `tests/test_simulation_bridge.py`: atomic stop-event publishing for the live MATLAB follower.
+- `MatlabSim/tests/test_sim_dume_live_pose_tracker.m`: newest-pose replacement, stale timestamps, retarget continuity, and settle behavior.
 
 ### 12.2 Tool-agent workflow (`mind/`)
 

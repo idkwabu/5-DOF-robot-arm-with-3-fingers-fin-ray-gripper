@@ -14,8 +14,10 @@ MATLAB/Simulink artifacts for visualizing and following Dum-E poses.
 
 - Open MATLAB with the relevant subfolder as current folder.
 - Use the folder's `follow_dume_*.m` / README instructions to rebuild or load the generated Simscape model.
-- `sim_dume.m` (repo root) and bridge JSON files are used for live pose following depending on the workflow.
-- New live models group the pose source, filters, and joint converters under `DumeLiveControl`. Run `sim_dume('organizeLive')` to apply that layout to an existing `dum_e_simscape_live.slx`.
+- `sim_dume.m` (repo root) reads the GUI's latest pose from `simulation_bridge.json` for live following.
+- New live models group the pose source, joint converters, and stop sink under `DumeLiveControl`. Run `sim_dume` to rebuild the live model after controller changes; `sim_dume('organizeLive')` only arranges a compatible current model.
+- During live GUI control, `sim_dume.m` waits with Simulink time stationary until a changed bridge pose arrives, then follows the newest joint angles through a 10 ms quintic sampled every 2 ms. It waits again after settling, and replans immediately if a newer target arrives mid-move; no intermediate-pose queue builds up. Simulink-PS converters derive consistent derivatives with a 1 ms filter to keep Simscape's constrained joints stable. Timestamped stale messages are ignored. Pick & place waypoints retain their fixed-duration trajectories. GUI Stop and Pick & place Stop end the Simulink run through a Stop Simulation block. Switching away from Hand following stops camera updates but leaves the live simulation waiting for the next tab's pose update. Signal, time, state, and operating-point logging are disabled for this live run.
+- Tracker checks: `matlab -batch "addpath(pwd); results=runtests(fullfile('MatlabSim','tests','test_sim_dume_live_pose_tracker.m')); assertSuccess(results);"`
 
 ## Notes
 

@@ -113,7 +113,9 @@ addPickPlaceScene(model, initialMessage);
 configureContinuousInputs(model, jointNames, initialPose, bridgeFile, ...
     gripperOpenDeg, gripperClosedDeg, moveDuration, initialMessage.scene.ball.radius_mm);
 set_param(model, 'StopTime', sprintf('%.9g', stopTime), ...
-    'EnablePacing', 'on', 'PacingRate', '1', 'MaxStep', '0.01');
+    'EnablePacing', 'on', 'PacingRate', '1', 'MaxStep', '0.002', ...
+    'SignalLogging', 'off', 'SaveTime', 'off', 'SaveOutput', 'off', ...
+    'SaveState', 'off', 'SaveFinalState', 'off', 'SaveOperatingPoint', 'off');
 Simulink.BlockDiagram.arrangeSystem(model);
 organizeLiveControl(model);
 set_param(model, 'SimulationCommand', 'update');
@@ -141,9 +143,13 @@ if block.DialogPrm(6).Data < 20 || block.DialogPrm(6).Data > 40
 end
 n = numTrackedCoordinates();
 block.NumInputPorts = 0;
-block.NumOutputPorts = 3;
+block.NumOutputPorts = 2;
 for k = 1:block.NumOutputPorts
-    block.OutputPort(k).Dimensions = n;
+    if k == 2
+        block.OutputPort(k).Dimensions = 1;
+    else
+        block.OutputPort(k).Dimensions = n;
+    end
     block.OutputPort(k).DatatypeID = 0;
     block.OutputPort(k).Complexity = 'Real';
 end
@@ -163,7 +169,7 @@ function configurePoseDworks(block)
 block.NumDworks = 2;
 for k = 1:2
     block.Dwork(k).Name = sprintf('poseState%d', k);
-    block.Dwork(k).Dimensions = 10*numTrackedCoordinates() + 1;
+    block.Dwork(k).Dimensions = 10*numTrackedCoordinates() + 5;
     block.Dwork(k).DatatypeID = 0;
     block.Dwork(k).Complexity = 'Real';
     block.Dwork(k).UsedAsDiscState = true;
@@ -171,12 +177,21 @@ end
 end
 
 function startPoseSource(block)
-target = readTargetPose(block);
+[target, message] = readTargetPose(block);
 duration = block.DialogPrm(3).Data;
-n = numTrackedCoordinates();
-state = struct('TargetPose', target, 'StartPose', target, ...
-    'StartVelocity', zeros(n,1), 'StartAcceleration', zeros(n,1), 'StartTime', 0);
-state = updateTrajectoryCoefficients(state, duration);
+sampleTime = block.DialogPrm(2).Data;
+timestamp = bridgeTimestamp(message);
+if isStopEvent(message.event_type)
+    state = initialPoseState(target, sampleTime, 0, 2, timestamp);
+elseif strcmp(message.event_type, 'pose')
+    state = sim_dume_live_pose_tracker([], target, timestamp, 0, ...
+        sampleTime);
+elseif any(strcmp(message.event_type, {'sequence_started','waypoint','frame'}))
+    state = initialPoseState(target, duration, 0, false, timestamp);
+else
+    % session_ready and other idle events wait for the first live angle update.
+    state = sim_dume_live_pose_tracker([], target, timestamp, 0, sampleTime);
+end
 packedState = packPoseState(state);
 block.Dwork(1).Data = packedState;
 block.Dwork(2).Data = packedState;
@@ -187,20 +202,49 @@ sampleTime = block.DialogPrm(2).Data;
 duration = block.DialogPrm(3).Data;
 state = unpackPoseState(block.Dwork(1).Data);
 simTime = block.CurrentTime;
-[position, velocity, acceleration] = evaluateTrajectory(state, simTime, duration);
-if simTime - state.StartTime >= duration
-    [target, attached] = waitForTargetChange(block, state.TargetPose, sampleTime);
+if state.IsLivePose
+    [position, velocity, acceleration] = evaluateTrajectory( ...
+        state, simTime, state.Duration);
+    if simTime - state.StartTime >= state.Duration
+        [target, message, attached] = waitForLivePoseChange(block, state);
+    else
+        [target, message, attached] = readTargetPose(block);
+    end
 else
-    [target, attached] = readTargetPose(block);
+    [position, velocity, acceleration] = evaluateTrajectory( ...
+        state, simTime, state.Duration);
+    if simTime - state.StartTime >= state.Duration
+        [target, message, attached] = waitForTargetChange( ...
+            block, state.TargetPose, sampleTime);
+    else
+        [target, message, attached] = readTargetPose(block);
+    end
 end
-if any(abs(target - state.TargetPose) > 1e-10)
-    state.StartPose = position;
-    state.StartVelocity = velocity;
-    state.StartAcceleration = acceleration;
-    state.TargetPose = target;
-    state.StartTime = simTime;
-    state = updateTrajectoryCoefficients(state, duration);
-    [position, velocity, acceleration] = evaluateTrajectory(state, simTime, duration);
+
+if isStopEvent(message.event_type)
+    state = holdPoseState(state, position, simTime, bridgeTimestamp(message), sampleTime);
+    velocity(:) = 0;
+    acceleration(:) = 0;
+elseif strcmp(message.event_type, 'pose')
+    [state, position, velocity, acceleration] = ...
+        sim_dume_live_pose_tracker( ...
+        state, target, bridgeTimestamp(message), simTime, sampleTime, ...
+        position, velocity, acceleration);
+else
+    if state.IsLivePose
+        % Leave live tracking and resume the existing ordered event path.
+        state.IsLivePose = 0;
+    end
+    timestamp = bridgeTimestamp(message);
+    if any(abs(target - state.TargetPose) > 1e-10)
+        state = beginPoseTrajectory(state, target, position, velocity, ...
+            acceleration, simTime, duration);
+    end
+    if isfinite(timestamp) && ...
+            (~isfinite(state.LastBridgeTimestamp) || timestamp > state.LastBridgeTimestamp)
+        state.LastUpdatePeriod = timestamp - state.LastBridgeTimestamp;
+        state.LastBridgeTimestamp = timestamp;
+    end
 end
 if attached
     [position(7:9), velocity(7:9), acceleration(7:9)] = ...
@@ -208,27 +252,66 @@ if attached
 end
 block.Dwork(2).Data = packPoseState(state);
 block.OutputPort(1).Data = position;
-block.OutputPort(2).Data = velocity;
-block.OutputPort(3).Data = acceleration;
+block.OutputPort(2).Data = double(isStopEvent(message.event_type));
 end
 
 function updatePoseSource(block)
 block.Dwork(1).Data = block.Dwork(2).Data;
 end
 
+function state = holdPoseState(state, position, simTime, timestamp, sampleTime)
+state.TargetPose = position(:);
+state.StartPose = position(:);
+state.StartVelocity = zeros(size(position(:)));
+state.StartAcceleration = zeros(size(position(:)));
+state.StartTime = simTime;
+state.Duration = sampleTime;
+state.IsLivePose = 2; % stopped: poll only to detect a later explicit resume
+if isfinite(timestamp)
+    state.LastBridgeTimestamp = timestamp;
+end
+state = updateTrajectoryCoefficients(state, sampleTime);
+end
+
+function stopped = isStopEvent(eventType)
+stopped = strcmp(eventType, 'stop') || strcmp(eventType, 'sequence_stopped');
+end
+
+function state = initialPoseState(target, duration, startTime, isLivePose, timestamp)
+n = numTrackedCoordinates();
+state = struct('TargetPose', target(:), 'StartPose', target(:), ...
+    'StartVelocity', zeros(n,1), 'StartAcceleration', zeros(n,1), ...
+    'StartTime', startTime, 'Duration', duration, ...
+    'IsLivePose', double(isLivePose), 'LastBridgeTimestamp', timestamp, ...
+    'LastUpdatePeriod', 0);
+state = updateTrajectoryCoefficients(state, duration);
+end
+
+function state = beginPoseTrajectory(state, target, position, velocity, ...
+        acceleration, simTime, duration)
+state.StartPose = position;
+state.StartVelocity = velocity;
+state.StartAcceleration = acceleration;
+state.TargetPose = target;
+state.StartTime = simTime;
+state.Duration = duration;
+state = updateTrajectoryCoefficients(state, duration);
+end
+
 function packedState = packPoseState(state)
 n = numTrackedCoordinates();
 packedState = [state.TargetPose(:); state.StartPose(:); state.StartVelocity(:); ...
     state.StartAcceleration(:); state.C0(:); state.C1(:); state.C2(:); state.C3(:); ...
-    state.C4(:); state.C5(:); state.StartTime];
-if numel(packedState) ~= 10*n + 1
+    state.C4(:); state.C5(:); state.StartTime; state.Duration; ...
+    state.IsLivePose; state.LastBridgeTimestamp; state.LastUpdatePeriod];
+if numel(packedState) ~= 10*n + 5
     error('sim_dume:StatePacking', 'Unexpected packed pose state size.');
 end
 end
 
 function state = unpackPoseState(packedState)
 packedState = packedState(:);
-n = (numel(packedState) - 1)/10;
+n = (numel(packedState) - 5)/10;
 state.TargetPose = packedState(1:n);
 state.StartPose = packedState(n + (1:n));
 state.StartVelocity = packedState(2*n + (1:n));
@@ -240,19 +323,49 @@ state.C3 = packedState(7*n + (1:n));
 state.C4 = packedState(8*n + (1:n));
 state.C5 = packedState(9*n + (1:n));
 state.StartTime = packedState(10*n + 1);
+state.Duration = packedState(10*n + 2);
+state.IsLivePose = packedState(10*n + 3);
+state.LastBridgeTimestamp = packedState(10*n + 4);
+state.LastUpdatePeriod = packedState(10*n + 5);
 end
 
-function [target, attached] = waitForTargetChange(block, currentTarget, sampleTime)
+function [target, message, attached] = waitForTargetChange(block, currentTarget, sampleTime)
 while true
-    [target, attached] = readTargetPose(block);
-    if any(abs(target - currentTarget) > 1e-10)
+    [target, message, attached] = readTargetPose(block);
+    if strcmp(message.event_type, 'pose') || isStopEvent(message.event_type) || ...
+            any(abs(target - currentTarget) > 1e-10)
         return;
     end
     pause(sampleTime);
 end
 end
 
-function [target, attached] = readTargetPose(block)
+function [target, message, attached] = waitForLivePoseChange(block, state)
+% Keep simulation time stationary between GUI pose changes. Poll faster than
+% the model sample time so the next target is picked up with minimal wall delay.
+while true
+    [target, message, attached] = readTargetPose(block);
+    if isStopEvent(message.event_type)
+        return;
+    end
+    timestamp = bridgeTimestamp(message);
+    timestampIsNew = ~isfinite(timestamp) || ...
+        ~isfinite(state.LastBridgeTimestamp) || timestamp > state.LastBridgeTimestamp;
+    if strcmp(message.event_type, 'pose')
+        changed = any(abs(target - state.TargetPose) > 1e-10);
+        if changed && timestampIsNew
+            return;
+        end
+    elseif timestampIsNew
+        % A new Pick & place event switches from live pose following to its
+        % ordered event path without requiring another pose change.
+        return;
+    end
+    pause(0.005);
+end
+end
+
+function [target, message, attached] = readTargetPose(block)
 stateFile = block.DialogPrm(1).Data;
 openDeg = block.DialogPrm(4).Data;
 closedDeg = block.DialogPrm(5).Data;
@@ -260,6 +373,14 @@ expectedRadiusMm = block.DialogPrm(6).Data;
 % Radius is locked to the Simscape model geometry; always force it.
 [target, message] = readDumePose(stateFile, openDeg, closedDeg, expectedRadiusMm);
 attached = isBallAttached(message);
+end
+
+function timestamp = bridgeTimestamp(message)
+timestamp = NaN;
+if isfield(message, 'timestamp_unix') && isnumeric(message.timestamp_unix) && ...
+        isscalar(message.timestamp_unix) && isfinite(message.timestamp_unix)
+    timestamp = double(message.timestamp_unix);
+end
 end
 
 function attached = isBallAttached(message)
@@ -329,52 +450,31 @@ set_param(model, 'SimulationCommand', 'update');
 
 stateFileExpr = [char(39) strrep(stateFile, char(39), [char(39) char(39)]) char(39)];
 parameters = sprintf('%s, %.16g, %.16g, %.16g, %.16g, %.16g', ...
-    stateFileExpr, 0.02, moveDuration, gripperOpenDeg, gripperClosedDeg, initialBallRadiusMm);
+    stateFileExpr, 0.002, moveDuration, gripperOpenDeg, gripperClosedDeg, initialBallRadiusMm);
 add_block('simulink/User-Defined Functions/Level-2 MATLAB S-Function', ...
     [model '/DumeLivePoseSource'], 'FunctionName', 'sim_dume', 'Parameters', parameters, 'Position', [700 80 850 150]);
+add_block('simulink/Sinks/Stop Simulation', [model '/DumeStopSimulation'], ...
+    'Position', [700 750 850 780]);
 add_block('simulink/Signal Routing/Demux', [model '/DumeSplitPosition'], 'Outputs', num2str(numTrackedCoordinates()), 'Position', [890 75 895 260]);
-add_block('simulink/Signal Routing/Demux', [model '/DumeSplitVelocity'], 'Outputs', num2str(numTrackedCoordinates()), 'Position', [890 285 895 470]);
-add_block('simulink/Signal Routing/Demux', [model '/DumeSplitAcceleration'], 'Outputs', num2str(numTrackedCoordinates()), 'Position', [890 495 895 680]);
 
 sourcePorts = get_param([model '/DumeLivePoseSource'], 'PortHandles');
-splitNames = {'DumeSplitPosition','DumeSplitVelocity','DumeSplitAcceleration'};
-for k = 1:3
-    splitPorts = get_param([model '/' splitNames{k}], 'PortHandles');
-    add_line(model, sourcePorts.Outport(k), splitPorts.Inport(1), 'autorouting', 'on');
-end
+stopPorts = get_param([model '/DumeStopSimulation'], 'PortHandles');
+add_line(model, sourcePorts.Outport(2), stopPorts.Inport(1), 'autorouting', 'on');
+splitPorts = get_param([model '/DumeSplitPosition'], 'PortHandles');
+add_line(model, sourcePorts.Outport(1), splitPorts.Inport(1), 'autorouting', 'on');
 
 q = get_param([model '/DumeSplitPosition'], 'PortHandles');
-qd = get_param([model '/DumeSplitVelocity'], 'PortHandles');
-qdd = get_param([model '/DumeSplitAcceleration'], 'PortHandles');
-
-servoTau = max(0.01, moveDuration/10);
-den = sprintf('[%s %s %s 1]', sprintf('%.16g', servoTau^3), sprintf('%.16g', 3*servoTau^2), sprintf('%.16g', 3*servoTau));
-numerators = {'[1]', '[1 0]', '[1 0 0]'};
-servoFilterPorts = cell(1,3);
-for k = 1:3
-    filterPath = [model '/DumeServoFilter' num2str(k)];
-    add_block('simulink/Continuous/Transfer Fcn', filterPath, 'Numerator', numerators{k}, 'Denominator', den, 'Position', [1000 610+70*k 1110 645+70*k]);
-    servoFilterPorts{k} = get_param(filterPath, 'PortHandles');
-    add_line(model, q.Outport(numel(jointNames)), servoFilterPorts{k}.Inport(1), 'autorouting', 'on');
-end
 
 for k = 1:numel(jointNames)
     jointName = jointNames{k};
     y = 90 + 120*(k-1);
     converter = [model '/dumeRadians_' jointName];
     add_block('nesl_utility/Simulink-PS Converter', converter, 'Unit', 'rad', ...
-        'FilteringAndDerivatives', 'provide', 'UdotUserProvided', '2', 'Position', [1010 y 1085 y+55]);
+        'FilteringAndDerivatives', 'filter', 'SimscapeFilterOrder', '2', ...
+        'InputFilterTimeConstant', '0.001', 'Position', [1010 y 1085 y+55]);
     converterPorts = get_param(converter, 'PortHandles');
     jointPorts = get_param([model '/' jointName], 'PortHandles');
-    if k == numel(jointNames)
-        for f = 1:3
-            add_line(model, servoFilterPorts{f}.Outport(1), converterPorts.Inport(f), 'autorouting', 'on');
-        end
-    else
-        add_line(model, q.Outport(k), converterPorts.Inport(1), 'autorouting', 'on');
-        add_line(model, qd.Outport(k), converterPorts.Inport(2), 'autorouting', 'on');
-        add_line(model, qdd.Outport(k), converterPorts.Inport(3), 'autorouting', 'on');
-    end
+    add_line(model, q.Outport(k), converterPorts.Inport(1), 'autorouting', 'on');
     add_line(model, converterPorts.RConn(1), jointPorts.LConn(2), 'autorouting', 'on');
 end
 for k = 1:numel(ballJointNames)
@@ -383,12 +483,11 @@ for k = 1:numel(ballJointNames)
     converter = [model '/dumeMeters_' jointName];
     y = 90 + 100*(k-1);
     add_block('nesl_utility/Simulink-PS Converter', converter, 'Unit', 'm', ...
-        'FilteringAndDerivatives', 'provide', 'UdotUserProvided', '2', 'Position', [1370 y 1445 y+55]);
+        'FilteringAndDerivatives', 'filter', 'SimscapeFilterOrder', '2', ...
+        'InputFilterTimeConstant', '0.001', 'Position', [1370 y 1445 y+55]);
     converterPorts = get_param(converter, 'PortHandles');
     jointPorts = get_param([model '/' jointName], 'PortHandles');
     add_line(model, q.Outport(channel), converterPorts.Inport(1), 'autorouting', 'on');
-    add_line(model, qd.Outport(channel), converterPorts.Inport(2), 'autorouting', 'on');
-    add_line(model, qdd.Outport(channel), converterPorts.Inport(3), 'autorouting', 'on');
     add_line(model, converterPorts.RConn(1), jointPorts.LConn(2), 'autorouting', 'on');
 end
 set_param(model, 'SimulationCommand', 'update');
@@ -895,8 +994,6 @@ function organizeLiveControl(model)
 controlPath = [model '/DumeLiveControl'];
 if ~any(strcmp(get_param(model, 'Blocks'), 'DumeLiveControl'))
     names = {'DumeLivePoseSource', 'DumeSplitPosition', ...
-        'DumeSplitVelocity', 'DumeSplitAcceleration', ...
-        'DumeServoFilter1', 'DumeServoFilter2', 'DumeServoFilter3', ...
         'dumeRadians_base_yaw_joint', ...
         'dumeRadians_shoulder_pitch_joint', ...
         'dumeRadians_elbow_pitch_joint', ...
@@ -905,7 +1002,7 @@ if ~any(strcmp(get_param(model, 'Blocks'), 'DumeLiveControl'))
         'dumeRadians_gripper_servo_pivot_joint', ...
         'dumeMeters_DumeBallXJoint', ...
         'dumeMeters_DumeBallYJoint', ...
-        'dumeMeters_DumeBallZJoint'};
+        'dumeMeters_DumeBallZJoint', 'DumeStopSimulation'};
     handles = zeros(1, numel(names));
     for k = 1:numel(names)
         handles(k) = get_param([model '/' names{k}], 'Handle');
@@ -914,8 +1011,7 @@ if ~any(strcmp(get_param(model, 'Blocks'), 'DumeLiveControl'))
 end
 set_param(controlPath, 'Position', [500 500 680 760]);
 
-% These are the unused velocity and acceleration outputs for the filtered
-% gripper command. The servo filter supplies its own derivatives.
+% Remove unconnected subsystem output ports created for internal signals.
 unusedOutputs = find_system(controlPath, 'SearchDepth', 1, 'BlockType', 'Outport');
 for k = 1:numel(unusedOutputs)
     delete_block(unusedOutputs{k});

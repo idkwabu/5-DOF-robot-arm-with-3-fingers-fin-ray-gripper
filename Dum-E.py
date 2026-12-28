@@ -196,6 +196,15 @@ def publish_simulation_pose(pose: dict, *, source: str = "gui") -> None:
         pass
 
 
+def publish_simulation_stop(pose: dict, *, source: str = "gui") -> None:
+    """Best-effort request for MATLAB to hold its current simulated pose."""
+    try:
+        from core.simulation_bridge import publish_stop
+        publish_stop(pose, source=source, path=SIM_BRIDGE_FILE)
+    except Exception:
+        pass
+
+
 
 
 def load_state() -> dict:
@@ -624,7 +633,7 @@ class DumEApp:
         self.hand_pause_btn.pack(side="left", padx=3)
         self.hand_stop_btn = ttk.Button(
             self.hand_buttons, text="Stop", state="disabled",
-            command=self._stop_hand_following, padding=(6, 2),
+            command=lambda: self._stop_hand_following(stop_simulation=True), padding=(6, 2),
         )
         self.hand_stop_btn.pack(side="left", padx=3)
 
@@ -897,8 +906,13 @@ class DumEApp:
         self.hand_status_var.set("Starting camera; hold one relaxed hand in view.")
         self._schedule_hand_tick(0)
 
-    def _stop_hand_following(self, status: str = "Press Start to open the camera.") -> None:
+    def _stop_hand_following(
+        self, status: str = "Press Start to open the camera.", *,
+        stop_simulation: bool = False,
+    ) -> None:
         """Stop camera polling and release the capture thread's resources."""
+        if stop_simulation:
+            publish_simulation_stop(self.state, source="hand_following_stop")
         job = getattr(self, "hand_job", None)
         if job is not None:
             try:
@@ -1649,7 +1663,10 @@ class DumEApp:
                 except Exception:
                     pass
                 _write_json(ROOT_STATE_FILE, pose)
-                publish_simulation_pose(pose, source="gui")
+                if getattr(self, "_anim_stop_requested", False):
+                    publish_simulation_stop(pose, source="gui_stop")
+                else:
+                    publish_simulation_pose(pose, source="gui")
                 self.state = dict(pose)
                 if hasattr(self, "_refresh_pose_labels"):
                     self._refresh_pose_labels()

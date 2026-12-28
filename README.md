@@ -59,6 +59,9 @@ The language layer and GUI modes that mirror to motors write pose values to
 `robot_state.json`. The Hand following page is simulation-only and publishes changed
 poses to `simulation_bridge.json`. `motor_controller.py` streams the motor state file
 to an ESP32 running `actual_application/motor_control/motor_control.ino`.
+The MATLAB live follower consumes the newest bridge pose, moves for 10 ms with 2 ms
+solver samples, then waits with Simulink time stationary for the next changed pose.
+It does not queue intermediate GUI poses or save simulation time/state logs.
 The five AK V3 actuators receive the same signed joint degrees that the simulator uses.
 Only the gripper changes units on the wire: normalized closure `0..1` becomes MG996R
 degrees `0..180` (`0` open, `180` closed).
@@ -1023,7 +1026,7 @@ committed scripts — the rest were run ad hoc and are not in the repository.
 | Resolver suite | `tests/test_resolver.py` | **788 checks, 0 failed** (current) |
 | Tool-layer suite | `tests/test_mind_tools.py` | **57 checks, 0 failed** (current) |
 | Agent-loop suite | `tests/test_agent.py` | **22 checks, 0 failed** (fake client, no server) |
-| Root unittest suite | `tests/` | **164 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv; includes Hand following page integration) |
+| Root unittest suite | `tests/` | **165 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv; includes Hand following page and simulation bridge integration) |
 | Pick-place unittest suite | `tests/pick_place/` | **60 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv) |
 | Hand-following suite | `hand_following/test_hand_recognition.py` | **25 tests, 0 failures, 0 errors** (current; mapping, controller, and CLI behavior) |
 | Static analysis | `pyrightconfig.json` | Not rerun in this session |

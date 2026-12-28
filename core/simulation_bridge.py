@@ -1,7 +1,7 @@
 """Unified GUI->Simulink bridge for Dum-E simulation.
 
-The GUI publishes poses (manual/command/joint/XYZ/keyboard/hand-following) and
-pick&place sequence events to ``simulation_bridge.json``. MATLAB's
+The GUI publishes poses (manual/command/joint/XYZ/keyboard/hand-following),
+stop requests, and pick&place sequence events to ``simulation_bridge.json``. MATLAB's
 ``sim_dume.m`` reads it. The embedded Hand following page publishes simulation
 poses here without writing ``robot_state.json``; the root state file remains
 the GUI <-> motor-controller path for modes that enable state mirroring.
@@ -21,6 +21,7 @@ PROTOCOL_VERSION = 1
 BRIDGE_FILE = Path(__file__).resolve().parents[1] / "simulation_bridge.json"
 
 POSE_EVENT_TYPES = {"pose"}
+STOP_EVENT_TYPES = {"stop"}
 PICK_PLACE_EVENT_TYPES = {
     "session_ready",
     "sequence_started",
@@ -29,7 +30,7 @@ PICK_PLACE_EVENT_TYPES = {
     "sequence_completed",
     "sequence_stopped",
 }
-EVENT_TYPES = POSE_EVENT_TYPES | PICK_PLACE_EVENT_TYPES
+EVENT_TYPES = POSE_EVENT_TYPES | STOP_EVENT_TYPES | PICK_PLACE_EVENT_TYPES
 POSE_KEYS = ("base", "joint1", "joint2", "joint3", "gripper_roll", "gripper")
 
 
@@ -108,6 +109,25 @@ def publish_pose(
         {
             "protocol_version": PROTOCOL_VERSION,
             "event_type": "pose",
+            "timestamp_unix": time.time(),
+            "source": source,
+            "pose_deg": dict(pose),
+        },
+        path,
+    )
+
+
+def publish_stop(
+    pose: Mapping[str, Any],
+    *,
+    source: str = "gui",
+    path: Path = BRIDGE_FILE,
+) -> dict[str, Any]:
+    """Ask the MATLAB follower to stop its live Simulink run."""
+    return publish_message(
+        {
+            "protocol_version": PROTOCOL_VERSION,
+            "event_type": "stop",
             "timestamp_unix": time.time(),
             "source": source,
             "pose_deg": dict(pose),
