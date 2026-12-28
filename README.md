@@ -190,10 +190,18 @@ identical pick-place logic with two symmetric fingers. The standalone demo is a 
 launcher over the same `pick_place_demo/pick_place_gui.py` controller, so the two entry points cannot
 drift on map validation, roll choice, closure or state writes.
 When the GUI publishes a Pick & place run to the root MATLAB follower, it sends
-the full ten-waypoint plan on every bridge event. MATLAB advances that plan on
-wall-clock time in exactly five seconds (0.4 s per move and 0.1 s per hold).
-The root follower uses the waypoint ball centers and interpolates between them;
-it does not use a CAD palm sensor to attach the ball.
+the full ten-waypoint plan on every bridge event. The Tkinter 3D preview uses
+blitting (offscreen `FigureCanvasAgg.draw()` background capture with
+`do_3d_projection()` and zorder-sorted artist redraws) so the animation stays
+smooth without affecting other tabs. In `sim_dume.m`, the plan runs on
+Simulink `simTime` (0.4 s per move and 0.1 s per hold) in the same clock domain
+as the 2nd-order `Simulink-PS Converter` filters (`0.005 s` on open-chain arm
+joints, `0.02 s` on `gripper_servo_pivot_joint` for closed-loop stability, and
+`0.001 s` on the ball axes). During carry (`Lift` through `Open`),
+`pickPlaceAttachedBallKinematics()` seats the ball in the gripper palm
+(`-6.0 mm` tool-axis offset) using the arm trajectory evaluated `0.008 s`
+earlier so the ball stays on the exact curved FK path with matching `10 ms`
+total lag.
 
 ### No bundled model
 

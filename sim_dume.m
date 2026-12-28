@@ -261,6 +261,10 @@ else
         state.LastBridgeTimestamp = timestamp;
     end
 end
+if attached
+    [position(7:9), velocity(7:9), acceleration(7:9)] = ...
+        pickPlaceAttachedBallKinematics(position(1:6), velocity(1:6), acceleration(1:6));
+end
 % The live pose tracker can replace its state struct when a new manual pose
 % arrives; restore the optional Pick & place fields before DWork packing.
 state = ensurePickPlaceStateFields(state);
@@ -292,14 +296,9 @@ end
 function [state, position, velocity, acceleration, attached] = ...
         sim_dume_pick_place_sequence( ...
         state, message, simTime, gripperOpenDeg, gripperClosedDeg)
-% Dedicated Pick & place path. The sequence plan survives mailbox overwrites.
-wallNow = posixtime(datetime('now', 'TimeZone', 'UTC'));
+% Dedicated Pick & place path. Runs strictly on simTime so the trajectory,
+% Simulink-PS Converter filters, and attached-ball lag share one clock domain.
 trajectoryTime = simTime;
-if state.PlanActive && state.PlanIndex >= 1
-    planStepWallStart = state.PlanHoldUntil - state.Duration - ...
-        state.PlanHolds(state.PlanIndex);
-    trajectoryTime = state.StartTime + max(0, wallNow-planStepWallStart);
-end
 [position, velocity, acceleration] = evaluateTrajectory( ...
     state, trajectoryTime, state.Duration);
 attached = false;
@@ -348,11 +347,11 @@ if sequenceKey ~= state.SequenceKey
     state.TargetPose = state.PlanTargets(:,1);
     state.StartTime = simTime;
     state.Duration = max(state.PlanDurations(1), eps);
-    state.PlanHoldUntil = wallNow + state.Duration + state.PlanHolds(1);
+    state.PlanHoldUntil = simTime + state.Duration + state.PlanHolds(1);
     state = updateTrajectoryCoefficients(state, state.Duration);
 end
 
-if state.PlanActive && wallNow >= state.PlanHoldUntil
+if state.PlanActive && simTime >= state.PlanHoldUntil
     state.ActivePhase = state.PlanPhases(state.PlanIndex);
     if state.PlanIndex < 10
         previousPhase = state.ActivePhase;
@@ -364,7 +363,7 @@ if state.PlanActive && wallNow >= state.PlanHoldUntil
         state.TargetPose = state.PlanTargets(:,state.PlanIndex);
         state.StartTime = simTime;
         state.Duration = max(state.PlanDurations(state.PlanIndex), eps);
-        state.PlanHoldUntil = wallNow + state.Duration + ...
+        state.PlanHoldUntil = simTime + state.Duration + ...
             state.PlanHolds(state.PlanIndex);
         state = updateTrajectoryCoefficients(state, state.Duration);
     else
@@ -378,17 +377,22 @@ if state.PlanActive && wallNow >= state.PlanHoldUntil
         state = updateTrajectoryCoefficients(state, state.Duration);
     end
 end
-if state.PlanActive && state.PlanIndex >= 1
-    planStepWallStart = state.PlanHoldUntil - state.Duration - ...
-        state.PlanHolds(state.PlanIndex);
-    trajectoryTime = state.StartTime + max(0, wallNow-planStepWallStart);
-else
-    trajectoryTime = simTime;
-end
+trajectoryTime = simTime;
 [position, velocity, acceleration] = evaluateTrajectory( ...
     state, trajectoryTime, state.Duration);
 attached = state.PlanActive && state.PlanIndex >= 1 && ...
     state.ActivePhase == 2;
+if attached
+    % In simTime: arm filter (tau=0.005s) lags ~10 ms; ball filter (tau=0.001s)
+    % lags ~2 ms. Evaluating FK at (simTime - 0.008s) aligns both exactly on
+    % the curved palm arc.
+    laggedTime = max(state.StartTime, trajectoryTime - 0.008);
+    [ballArmPos, ballArmVel, ballArmAcc] = evaluateTrajectory( ...
+        state, laggedTime, state.Duration);
+    [position(7:9), velocity(7:9), acceleration(7:9)] = ...
+        pickPlaceAttachedBallKinematics(ballArmPos(1:6), ballArmVel(1:6), ballArmAcc(1:6));
+    attached = false;
+end
 end
 
 function key = sequenceKeyFromMessage(message)
@@ -626,9 +630,15 @@ for k = 1:numel(jointNames)
     jointName = jointNames{k};
     y = 90 + 120*(k-1);
     converter = [model '/dumeRadians_' jointName];
+    % Give the closed-loop gripper linkage a smoother filter than the open-chain
+    % arm joints so discrete steps cannot violate its spherical closure joints.
+    filterTau = '0.005';
+    if strcmp(jointName, 'gripper_servo_pivot_joint')
+        filterTau = '0.02';
+    end
     add_block('nesl_utility/Simulink-PS Converter', converter, 'Unit', 'rad', ...
         'FilteringAndDerivatives', 'filter', 'SimscapeFilterOrder', '2', ...
-        'InputFilterTimeConstant', '0.001', 'Position', [1010 y 1085 y+55]);
+        'InputFilterTimeConstant', filterTau, 'Position', [1010 y 1085 y+55]);
     converterPorts = get_param(converter, 'PortHandles');
     jointPorts = get_param([model '/' jointName], 'PortHandles');
     add_line(model, q.Outport(k), converterPorts.Inport(1), 'autorouting', 'on');
@@ -639,6 +649,8 @@ for k = 1:numel(ballJointNames)
     jointName = ballJointNames{k};
     converter = [model '/dumeMeters_' jointName];
     y = 90 + 100*(k-1);
+    % Ball FK is pre-lagged by 8 ms in sim_dume_pick_place_sequence so this
+    % 1 ms filter (2 ms lag) matches the arm joints' 5 ms filter (10 ms lag).
     add_block('nesl_utility/Simulink-PS Converter', converter, 'Unit', 'm', ...
         'FilteringAndDerivatives', 'filter', 'SimscapeFilterOrder', '2', ...
         'InputFilterTimeConstant', '0.001', 'Position', [1370 y 1445 y+55]);
@@ -776,6 +788,64 @@ end
 
 function point = guiPointToWorld(pointMm)
 point = pointMm(:) / 1000;
+end
+
+function [ballPosition, ballVelocity, ballAcceleration] = ...
+        pickPlaceAttachedBallKinematics(pose, velocity, acceleration)
+% Return the grip-point motion in world XYZ for the local CAD-matched arm.
+% Visual-only contact offset along tool axis (mm). Positive moves ball toward
+% the fingers/tip direction relative to the analytical grip point.
+% Negative seats the ball deeper into the palm (toward wrist/mount).
+ballContactOffsetMm = -6.0;
+pose = pose(:);
+velocity = velocity(:);
+acceleration = acceleration(:);
+if numel(pose) < 4 || numel(velocity) < 4 || numel(acceleration) < 4 || ...
+        any(~isfinite(pose(1:4))) || any(~isfinite(velocity(1:4))) || ...
+        any(~isfinite(acceleration(1:4)))
+    error('SimulationBridge:InvalidPose', ...
+        'Attached-ball kinematics requires four finite arm coordinates.');
+end
+
+% Simscape coordinates map to Tk angles as base=-q1, shoulder=q2+90 deg.
+base = -pose(1);
+shoulder = pose(2) + pi/2;
+elbow = pose(3);
+wrist = pose(4);
+baseRate = -velocity(1);
+shoulderRate = velocity(2);
+elbowRate = velocity(3);
+wristRate = velocity(4);
+baseAcceleration = -acceleration(1);
+shoulderAcceleration = acceleration(2);
+elbowAcceleration = acceleration(3);
+wristAcceleration = acceleration(4);
+
+lengths = [0.400, 0.300, 0.4003360257317];
+angles = [shoulder, shoulder + elbow, shoulder + elbow + wrist];
+rates = [shoulderRate, shoulderRate + elbowRate, shoulderRate + elbowRate + wristRate];
+angularAccelerations = [shoulderAcceleration, shoulderAcceleration + elbowAcceleration, ...
+    shoulderAcceleration + elbowAcceleration + wristAcceleration];
+
+wristTotal = shoulder + elbow + wrist;
+radial = sum(lengths .* cos(angles));
+height = 0.150 + sum(lengths .* sin(angles));
+radialRate = -sum(lengths .* sin(angles) .* rates);
+heightRate = sum(lengths .* cos(angles) .* rates);
+radialAcceleration = -sum(lengths .* (cos(angles) .* rates.^2 + sin(angles) .* angularAccelerations));
+heightAcceleration = sum(lengths .* (-sin(angles) .* rates.^2 + cos(angles) .* angularAccelerations));
+
+baseCos = cos(base);
+baseSin = sin(base);
+toolAxis = [cos(wristTotal) * baseCos; cos(wristTotal) * baseSin; sin(wristTotal)];
+ballPosition = [radial * baseCos; radial * baseSin; height] + (ballContactOffsetMm/1000) * toolAxis;
+ballVelocity = [radialRate * baseCos - radial * baseSin * baseRate; ...
+    radialRate * baseSin + radial * baseCos * baseRate; heightRate];
+ballAcceleration = [(radialAcceleration - radial * baseRate^2) * baseCos - ...
+    (2 * radialRate * baseRate + radial * baseAcceleration) * baseSin; ...
+    (radialAcceleration - radial * baseRate^2) * baseSin + ...
+    (2 * radialRate * baseRate + radial * baseAcceleration) * baseCos; ...
+    heightAcceleration];
 end
 
 function message = currentBridgeMessage(stateFile)
