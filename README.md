@@ -128,8 +128,8 @@ physical e-stop or disconnect motor power for a hard stop.
 Requires **Python 3.13** (developed against 3.13.15).
 
 ```bash
-git clone https://github.com/idkwabu/4-DOF-robot-arm-with-3-fingers-fin-ray-gripper.git
-cd 4-DOF-robot-arm-with-3-fingers-fin-ray-gripper
+git clone https://github.com/idkwabu/5-DOF-robot-arm-with-3-fingers-fin-ray-gripper.git
+cd 5-DOF-robot-arm-with-3-fingers-fin-ray-gripper
 
 python -m venv .venv
 # Windows:   .venv\Scripts\activate
