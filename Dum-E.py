@@ -536,11 +536,6 @@ class DumEApp:
             justify="left", font=UI_FONT, wraplength=760,
         )
         hand_description.pack(anchor="w", pady=(0, 4))
-        self.hand_preview_label = tk.Label(
-            self.hand_frame, text="Camera preview will appear here",
-            width=48, height=18, anchor="center", bg="#101820", fg="white",
-        )
-        self.hand_preview_label.pack(anchor="w")
         self.hand_status_var = tk.StringVar(value="Press Start to open the camera.")
         ttk.Label(self.hand_frame, textvariable=self.hand_status_var,
                   anchor="w", font=UI_FONT).pack(fill="x", pady=(4, 0))
@@ -657,6 +652,8 @@ class DumEApp:
         panes.pack(fill="both", expand=True, pady=(UI_PAD_Y, 0))
         canvas_frame = ttk.Frame(panes)
         side = ttk.Frame(panes, padding=(UI_PAD_X, 0, 0, 0))
+        self.viz_canvas_frame = canvas_frame
+        self.viz_side_frame = side
         panes.add(canvas_frame, weight=6)
         panes.add(side, weight=1)
 
@@ -693,6 +690,15 @@ class DumEApp:
         self.pick_map_canvas.mpl_connect(
             "button_press_event", self._on_pick_map_click
         )
+
+        self.hand_preview_frame = ttk.LabelFrame(
+            side, text="Camera preview", padding=4
+        )
+        self.hand_preview_label = tk.Label(
+            self.hand_preview_frame, text="Camera preview will appear here",
+            anchor="center", bg="#101820", fg="white",
+        )
+        self.hand_preview_label.pack(fill="both", expand=True)
 
         def draw_pick_pose(angles, opening) -> None:
             self._draw(
@@ -741,6 +747,7 @@ class DumEApp:
             self.pose_labels[key] = label
 
         log_frame = ttk.LabelFrame(side, text="Activity", padding=6)
+        self.activity_frame = log_frame
         log_frame.pack(fill="both", expand=True, pady=(UI_PAD_Y * 2, 0))
         # A narrow text widget keeps the side pane compact so the 3-D canvas
         # gets the space instead of an 80-column default Text request.
@@ -785,6 +792,33 @@ class DumEApp:
         map_frame = getattr(self, "pick_map_frame", None)
         if map_frame is not None:
             map_frame.pack_forget()
+        preview_frame = getattr(self, "hand_preview_frame", None)
+        activity_frame = getattr(self, "activity_frame", None)
+        pose_frame = getattr(self, "pose_frame", None)
+        panes = getattr(self, "viz_panes", None)
+        canvas_frame = getattr(self, "viz_canvas_frame", None)
+        side_frame = getattr(self, "viz_side_frame", None)
+        if preview_frame is not None:
+            preview_frame.pack_forget()
+        if mode == "hand_following":
+            if activity_frame is not None:
+                activity_frame.pack_forget()
+            if preview_frame is not None:
+                if pose_frame is None:
+                    preview_frame.pack(fill="both", expand=True)
+                else:
+                    preview_frame.pack(fill="both", expand=True,
+                                       before=pose_frame)
+            if panes is not None and canvas_frame is not None and side_frame is not None:
+                panes.pane(canvas_frame, weight=6)
+                panes.pane(side_frame, weight=4)
+        else:
+            if activity_frame is not None:
+                activity_frame.pack(fill="both", expand=True,
+                                    pady=(UI_PAD_Y * 2, 0))
+            if panes is not None and canvas_frame is not None and side_frame is not None:
+                panes.pane(canvas_frame, weight=6)
+                panes.pane(side_frame, weight=1)
         for zoom_btn in (getattr(self, "zoom_in_btn", None),
                          getattr(self, "zoom_out_btn", None),
                          getattr(self, "zoom_fit_btn", None)):
@@ -917,9 +951,25 @@ class DumEApp:
         import cv2
 
         height, width = frame.shape[:2]
-        # Keep preview redraws light while preserving the detector's overlays.
-        stride = max(1, int(max(width / 480.0, height / 360.0)))
-        preview = frame[::stride, ::stride, :3]
+        max_width, max_height = 480.0, 360.0
+        preview_frame = getattr(self, "hand_preview_frame", None)
+        if preview_frame is not None:
+            available_width = preview_frame.winfo_width() - 16
+            available_height = preview_frame.winfo_height() - 40
+            if available_width >= 160:
+                max_width = min(max_width, available_width)
+            if available_height >= 120:
+                max_height = min(max_height, available_height)
+        # Fit the image into the right pane while keeping the 3D arm beside it.
+        scale = min(1.0, max_width / width, max_height / height)
+        if scale < 1.0:
+            preview = cv2.resize(
+                frame[:, :, :3],
+                (max(1, round(width * scale)), max(1, round(height * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+        else:
+            preview = frame[:, :, :3]
         ok, encoded = cv2.imencode(".png", preview)
         if not ok:
             raise RuntimeError("Could not encode the hand camera preview.")

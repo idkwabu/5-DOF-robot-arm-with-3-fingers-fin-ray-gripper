@@ -3,6 +3,7 @@ function sim_dume(varargin)
 % Run from MATLAB:
 %   sim_dume
 % Optional args: startGui, stopTime, moveDuration, bridgeFile.
+% Existing live model layout can be refreshed with sim_dume('organizeLive').
 %
 % GUI (Dum-E.py) publishes simulation_bridge.json. This script follows it in
 % one continuous Simulink run (manual/joint/XYZ/keyboard/command/pick&place).
@@ -15,6 +16,9 @@ end
 if nargin == 1 && (ischar(varargin{1}) || (isstring(varargin{1}) && isscalar(varargin{1})))
     if strcmp(char(varargin{1}), 'rebuildSource')
         rebuildSourceModelCommand();
+        return
+    elseif strcmp(char(varargin{1}), 'organizeLive')
+        organizeExistingLiveModel();
         return
     end
 end
@@ -111,6 +115,8 @@ configureContinuousInputs(model, jointNames, initialPose, bridgeFile, ...
 set_param(model, 'StopTime', sprintf('%.9g', stopTime), ...
     'EnablePacing', 'on', 'PacingRate', '1', 'MaxStep', '0.01');
 Simulink.BlockDiagram.arrangeSystem(model);
+organizeLiveControl(model);
+set_param(model, 'SimulationCommand', 'update');
 save_system(model, liveModelFile);
 fprintf('Saved the configured live model: %s\n', liveModelFile);
 
@@ -855,6 +861,86 @@ end
 function rebuildSourceModelCommand()
 modelFolder = fileparts(mfilename('fullpath'));
 rebuildSourceModel(modelFolder, fullfile(modelFolder, 'dum_e_simscape_generated.slx'));
+end
+
+function organizeExistingLiveModel()
+modelFolder = fileparts(mfilename('fullpath'));
+modelName = 'dum_e_simscape_live';
+modelFile = fullfile(modelFolder, [modelName '.slx']);
+if ~isfile(modelFile)
+    error('Could not find the live model to organize: %s', modelFile);
+end
+if bdIsLoaded(modelName)
+    if ~strcmp(get_param(modelName, 'SimulationStatus'), 'stopped')
+        error('Stop the existing %s simulation before organizing its diagram.', modelName);
+    end
+    close_system(modelName, 0);
+end
+loadLiveModel(modelFile);
+try
+    organizeLiveControl(modelName);
+    set_param(modelName, 'SimulationCommand', 'update');
+    save_system(modelName, modelFile);
+    close_system(modelName, 0);
+    fprintf('Organized live-control blocks in %s.\n', modelFile);
+catch exception
+    if bdIsLoaded(modelName)
+        close_system(modelName, 0);
+    end
+    rethrow(exception);
+end
+end
+
+function organizeLiveControl(model)
+controlPath = [model '/DumeLiveControl'];
+if ~any(strcmp(get_param(model, 'Blocks'), 'DumeLiveControl'))
+    names = {'DumeLivePoseSource', 'DumeSplitPosition', ...
+        'DumeSplitVelocity', 'DumeSplitAcceleration', ...
+        'DumeServoFilter1', 'DumeServoFilter2', 'DumeServoFilter3', ...
+        'dumeRadians_base_yaw_joint', ...
+        'dumeRadians_shoulder_pitch_joint', ...
+        'dumeRadians_elbow_pitch_joint', ...
+        'dumeRadians_wrist_pitch_joint', ...
+        'dumeRadians_wrist_roll_joint', ...
+        'dumeRadians_gripper_servo_pivot_joint', ...
+        'dumeMeters_DumeBallXJoint', ...
+        'dumeMeters_DumeBallYJoint', ...
+        'dumeMeters_DumeBallZJoint'};
+    handles = zeros(1, numel(names));
+    for k = 1:numel(names)
+        handles(k) = get_param([model '/' names{k}], 'Handle');
+    end
+    Simulink.BlockDiagram.createSubsystem(handles, 'Name', 'DumeLiveControl');
+end
+set_param(controlPath, 'Position', [500 500 680 760]);
+
+% These are the unused velocity and acceleration outputs for the filtered
+% gripper command. The servo filter supplies its own derivatives.
+unusedOutputs = find_system(controlPath, 'SearchDepth', 1, 'BlockType', 'Outport');
+for k = 1:numel(unusedOutputs)
+    delete_block(unusedOutputs{k});
+end
+
+% Name the physical-signal ports in the order preserved by createSubsystem.
+% This makes the root-level controller outputs readable without changing the
+% connections to the corresponding joints and ball axes.
+portNames = {'GripperServo', 'BaseYaw', 'ShoulderPitch', 'ElbowPitch', ...
+    'WristPitch', 'BallZ', 'WristRoll', 'BallX', 'BallY'};
+ports = find_system(controlPath, 'SearchDepth', 1, 'BlockType', 'PMIOPort');
+for k = 1:numel(ports)
+    name = get_param(ports{k}, 'Name');
+    token = regexp(name, '^output(\d*)$', 'tokens', 'once');
+    if isempty(token)
+        continue
+    elseif isempty(token{1})
+        portIndex = 1;
+    else
+        portIndex = str2double(token{1}) + 1;
+    end
+    if portIndex >= 1 && portIndex <= numel(portNames)
+        set_param(ports{k}, 'Name', portNames{portIndex});
+    end
+end
 end
 
 function rebuildSourceModel(modelFolder, sourceModelFile)
