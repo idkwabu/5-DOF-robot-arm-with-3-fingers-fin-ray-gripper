@@ -189,6 +189,11 @@ and the same `RobotConfig` as every other mode. `Dum-E-2finger.py` therefore run
 identical pick-place logic with two symmetric fingers. The standalone demo is a thin
 launcher over the same `pick_place_demo/pick_place_gui.py` controller, so the two entry points cannot
 drift on map validation, roll choice, closure or state writes.
+When the GUI publishes a Pick & place run to the root MATLAB follower, it sends
+the full ten-waypoint plan on every bridge event. MATLAB advances that plan on
+wall-clock time in exactly five seconds (0.4 s per move and 0.1 s per hold).
+The root follower uses the waypoint ball centers and interpolates between them;
+it does not use a CAD palm sensor to attach the ball.
 
 ### No bundled model
 

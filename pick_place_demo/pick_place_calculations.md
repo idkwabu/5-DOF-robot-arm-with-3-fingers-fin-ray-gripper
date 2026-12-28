@@ -445,6 +445,14 @@ next absolute tick instead of stacking another full interval. Every skipped
 frame is still walked for its state write, so all ten waypoint writes remain in
 order.
 
+The root `sim_dume.m` follower uses a separate five-second wall-clock schedule:
+each of the ten poses gets a 0.4-second move and a 0.1-second hold. Its bridge
+events carry the complete plan so MATLAB can follow every waypoint despite the
+latest-value mailbox. The root follower interpolates the world-space ball
+centers specified by those waypoints; it does not use palm-frame attachment.
+The local MATLAB runner under `MatlabSim/pick_place_Matlab/` has its own ball
+kinematics and is documented separately.
+
 ---
 
 ## 10. Verification

@@ -63,6 +63,9 @@ RANDOM_INSET_MM = 5.0
 # smooth; waypoint writes happen only on pose frames.
 PICK_PLACE_FRAMES_PER_MOVE = ra.VIZ_ANIM_FRAMES
 FAST_DWELL_FRAMES = 2
+MATLAB_PICK_PLACE_MOVE_S = 0.4
+MATLAB_PICK_PLACE_HOLD_S = 0.1
+MATLAB_PICK_PLACE_TOTAL_S = 5.0
 MOTOR_DWELL_FRAMES = int(
     round(pp.MOTOR_DWELL_S * 1000.0 / ra.VIZ_ANIM_FRAME_MS)
 )
@@ -411,6 +414,24 @@ class PickPlaceController:
                 drop_center = waypoint.ball_center
             elif waypoint.ball_phase in (pp.BALL_AT_PICK, pp.BALL_ATTACHED):
                 spawn_center = waypoint.ball_center
+        sequence_plan = []
+        for index, item in enumerate(self.waypoints):
+            center = item.ball_center
+            if center is None:
+                center = (
+                    self.drop_point
+                    if item.ball_phase == pp.BALL_AT_DROP
+                    else self.spawn_point
+                )
+            sequence_plan.append({
+                "index": index,
+                "name": item.name,
+                "pose_deg": pp.pose_from_waypoint(item),
+                "ball_phase": item.ball_phase,
+                "ball_center_mm": [float(center.x), float(center.y), float(center.z)],
+                "move_duration_s": MATLAB_PICK_PLACE_MOVE_S,
+                "hold_duration_s": MATLAB_PICK_PLACE_HOLD_S,
+            })
         return {
             "protocol_version": SIM_PROTOCOL_VERSION,
             "sequence_id": self.bridge_sequence_id,
@@ -422,7 +443,11 @@ class PickPlaceController:
                 "name": waypoint.name,
                 "ball_phase": waypoint.ball_phase,
             },
-            "sequence_duration_s": max(0, len(self.frames) - 1) * ra.VIZ_ANIM_FRAME_MS / 1000.0,
+            "sequence_duration_s": MATLAB_PICK_PLACE_TOTAL_S,
+            # The bridge is a latest-value mailbox, so keep the complete plan
+            # on each event for sim_dume's dedicated sequence handler.
+            "sequence_plan": sequence_plan,
+            "matlab_sequence_duration_s": MATLAB_PICK_PLACE_TOTAL_S,
             "pose_deg": dict(pose),
             "scene": {
                 "coordinate_frame": "gui_world_xyz_up",
@@ -683,10 +708,21 @@ class PickPlaceController:
         if self.run_started_at is None:
             self.run_started_at = time.perf_counter()
         now = time.perf_counter()
-        duration_ms = (frame_count - 1) * ra.VIZ_ANIM_FRAME_MS
-        elapsed_ms = max(0.0, (now - self.run_started_at) * 1000.0)
-        progress = min(1.0, elapsed_ms / duration_ms) if duration_ms > 0 else 1.0
-        index = min(int(progress * (frame_count - 1)), frame_count - 1)
+        initial_hold_frames = self._animation_timing()[1]
+        approach_and_settle_s = (
+            MATLAB_PICK_PLACE_MOVE_S + MATLAB_PICK_PLACE_HOLD_S
+        )
+        playback_s = max(0.0, MATLAB_PICK_PLACE_TOTAL_S - approach_and_settle_s)
+        playback_frames = max(1, frame_count - 1 - initial_hold_frames)
+        elapsed_s = max(0.0, now - self.run_started_at)
+        if elapsed_s < approach_and_settle_s:
+            index = 0
+        else:
+            progress = min(1.0, (elapsed_s - approach_and_settle_s) / playback_s)
+            index = min(
+                initial_hold_frames + int(progress * playback_frames),
+                frame_count - 1,
+            )
 
         self.draw_frame(self.frames[index])
 
@@ -718,7 +754,13 @@ class PickPlaceController:
 
         # Aim at next absolute tick to avoid slowdown accumulation.
         self.run_tick = max(self.run_tick, index + 1)
-        next_at = self.run_started_at + self.run_tick * ra.VIZ_ANIM_FRAME_MS / 1000.0
+        if elapsed_s < approach_and_settle_s:
+            next_at = self.run_started_at + approach_and_settle_s
+        else:
+            frame_interval = playback_s / playback_frames
+            next_at = self.run_started_at + approach_and_settle_s + max(
+                1, self.run_tick - initial_hold_frames
+            ) * frame_interval
         delay_ms = max(0.0, (next_at - time.perf_counter()) * 1000.0)
         self.after_job = self.root.after(int(delay_ms), self.after_fired)
 

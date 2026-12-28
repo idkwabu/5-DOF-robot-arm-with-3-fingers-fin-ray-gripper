@@ -149,6 +149,13 @@ Important methods:
 Simulation-only runs use a short two-frame dwell; mirrored runs keep the longer
 motor settle time.
 
+For the root `sim_dume.m` MATLAB follower, every bridge event includes the full
+ten-waypoint plan. MATLAB advances the plan on wall-clock time in five seconds,
+with 0.4 seconds for each move and 0.1 seconds for each hold. Its ball path uses
+the plan's waypoint centers, interpolated between waypoints; the root follower
+does not use CAD palm-frame attachment. The local MATLAB runner has separate
+behavior documented in `MatlabSim/pick_place_Matlab/README.md`.
+
 ## `ball_pick_place_demo.py`
 
 This is the thin window. `BallPickPlaceDemo`:

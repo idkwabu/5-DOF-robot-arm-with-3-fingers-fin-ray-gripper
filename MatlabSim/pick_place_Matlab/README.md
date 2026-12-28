@@ -21,8 +21,14 @@ local pick/place controller publishes the session-ready bridge state during
 startup, so MATLAB starts Simscape without waiting for **Run sequence**. Open
 the **Pick & place** page and press **Run sequence**; the controller sends
 waypoint events through `pick_place_bridge.json` and does not communicate
-directly with MATLAB. MATLAB follows those events in one continuous Simulink
-run and waits at sequence boundaries for the next Tk command.
+directly with MATLAB. Each event carries the same ordered ten-waypoint plan,
+so MATLAB does not lose arrivals when the GUI immediately publishes a later
+interpolated frame to the latest-value bridge. The Pick & place follower runs
+each of ten planned poses in order, moving for 0.4 seconds and holding for 0.1
+seconds at each pose, including the initial move to Home. MATLAB advances the
+sequence against wall-clock time; each run takes 5 seconds and then waits at
+sequence boundaries for the next Tk command.
+Other GUI controls keep their existing bridge behavior.
 
 To start the desktop app independently, run `Dum-E.py` with the project
 virtual-environment Python, then run `follow_dume_pick_place(false)` in
@@ -41,8 +47,9 @@ The standalone local GUI can also be started from PowerShell:
 ```
 
 Protocol version 1 sends six joint values (degrees, except normalized gripper
-closure), waypoint and sequence IDs, ball radius and center, spawn center, and
-destination geometry. GUI coordinates are millimetres in an XYZ-up frame.
+closure), waypoint and sequence IDs, ball radius and center, spawn center,
+destination geometry, and the ordered ten-pose plan for Pick & place. GUI
+coordinates are millimetres in an XYZ-up frame.
 The live robot's CAD root is rotated into a Z-up world frame, so GUI X/Y/Z map
 directly to Simscape X/Y/Z and the base's zero-yaw reach aligns with +X. Ball
 motion follows the interpolated gripper forward kinematics while its bridge

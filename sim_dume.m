@@ -169,7 +169,7 @@ function configurePoseDworks(block)
 block.NumDworks = 2;
 for k = 1:2
     block.Dwork(k).Name = sprintf('poseState%d', k);
-    block.Dwork(k).Dimensions = 10*numTrackedCoordinates() + 5;
+    block.Dwork(k).Dimensions = 20*numTrackedCoordinates() + 40;
     block.Dwork(k).DatatypeID = 0;
     block.Dwork(k).Complexity = 'Real';
     block.Dwork(k).UsedAsDiscState = true;
@@ -192,6 +192,7 @@ else
     % session_ready and other idle events wait for the first live angle update.
     state = sim_dume_live_pose_tracker([], target, timestamp, 0, sampleTime);
 end
+state = ensurePickPlaceStateFields(state);
 packedState = packPoseState(state);
 block.Dwork(1).Data = packedState;
 block.Dwork(2).Data = packedState;
@@ -202,13 +203,25 @@ sampleTime = block.DialogPrm(2).Data;
 duration = block.DialogPrm(3).Data;
 state = unpackPoseState(block.Dwork(1).Data);
 simTime = block.CurrentTime;
-if state.IsLivePose
+% Pick & place carries a full ten-step plan in every mailbox update. Run that
+% plan in its own sequence handler so dense GUI frames cannot overwrite steps.
+[target, message, attached] = readTargetPose(block);
+pickPlaceHandled = hasPickPlacePlan(message);
+if pickPlaceHandled
+    [state, position, velocity, acceleration, attached] = ...
+        sim_dume_pick_place_sequence(state, message, simTime, ...
+        block.DialogPrm(4).Data, block.DialogPrm(5).Data);
+elseif state.IsLivePose
     [position, velocity, acceleration] = evaluateTrajectory( ...
         state, simTime, state.Duration);
     if simTime - state.StartTime >= state.Duration
         [target, message, attached] = waitForLivePoseChange(block, state);
-    else
-        [target, message, attached] = readTargetPose(block);
+        if hasPickPlacePlan(message)
+            [state, position, velocity, acceleration, attached] = ...
+                sim_dume_pick_place_sequence(state, message, simTime, ...
+                block.DialogPrm(4).Data, block.DialogPrm(5).Data);
+            pickPlaceHandled = true;
+        end
     end
 else
     [position, velocity, acceleration] = evaluateTrajectory( ...
@@ -216,8 +229,6 @@ else
     if simTime - state.StartTime >= state.Duration
         [target, message, attached] = waitForTargetChange( ...
             block, state.TargetPose, sampleTime);
-    else
-        [target, message, attached] = readTargetPose(block);
     end
 end
 
@@ -225,12 +236,16 @@ if isStopEvent(message.event_type)
     state = holdPoseState(state, position, simTime, bridgeTimestamp(message), sampleTime);
     velocity(:) = 0;
     acceleration(:) = 0;
+elseif pickPlaceHandled
+    % The dedicated sequence handler already selected and evaluated its step.
 elseif strcmp(message.event_type, 'pose')
     [state, position, velocity, acceleration] = ...
         sim_dume_live_pose_tracker( ...
         state, target, bridgeTimestamp(message), simTime, sampleTime, ...
         position, velocity, acceleration);
 else
+    state.PlanActive = 0;
+    state.PlanIndex = 0;
     if state.IsLivePose
         % Leave live tracking and resume the existing ordered event path.
         state.IsLivePose = 0;
@@ -246,13 +261,139 @@ else
         state.LastBridgeTimestamp = timestamp;
     end
 end
-if attached
-    [position(7:9), velocity(7:9), acceleration(7:9)] = ...
-        pickPlaceAttachedBallKinematics(position(1:6), velocity(1:6), acceleration(1:6));
-end
+% The live pose tracker can replace its state struct when a new manual pose
+% arrives; restore the optional Pick & place fields before DWork packing.
+state = ensurePickPlaceStateFields(state);
 block.Dwork(2).Data = packPoseState(state);
 block.OutputPort(1).Data = position;
 block.OutputPort(2).Data = double(isStopEvent(message.event_type));
+end
+
+function tf = hasPickPlacePlan(message)
+tf = isfield(message, 'sequence_plan') && ...
+    ~isempty(message.sequence_plan);
+end
+
+function state = ensurePickPlaceStateFields(state)
+n = numTrackedCoordinates();
+if ~isfield(state, 'PlanTargets')
+    state.PlanTargets = zeros(n,10);
+    state.PlanDurations = zeros(1,10);
+    state.PlanHolds = zeros(1,10);
+    state.PlanPhases = zeros(1,10);
+    state.PlanIndex = 0;
+    state.PlanActive = 0;
+    state.ActivePhase = 0;
+    state.SequenceKey = -1;
+    state.PlanHoldUntil = 0;
+end
+end
+
+function [state, position, velocity, acceleration, attached] = ...
+        sim_dume_pick_place_sequence( ...
+        state, message, simTime, gripperOpenDeg, gripperClosedDeg)
+% Dedicated Pick & place path. The sequence plan survives mailbox overwrites.
+wallNow = posixtime(datetime('now', 'TimeZone', 'UTC'));
+trajectoryTime = simTime;
+if state.PlanActive && state.PlanIndex >= 1
+    planStepWallStart = state.PlanHoldUntil - state.Duration - ...
+        state.PlanHolds(state.PlanIndex);
+    trajectoryTime = state.StartTime + max(0, wallNow-planStepWallStart);
+end
+[position, velocity, acceleration] = evaluateTrajectory( ...
+    state, trajectoryTime, state.Duration);
+attached = false;
+if isStopEvent(message.event_type)
+    state.PlanActive = 0;
+    state.PlanIndex = 0;
+    return
+end
+
+sequenceKey = sequenceKeyFromMessage(message);
+if sequenceKey ~= state.SequenceKey
+    plan = message.sequence_plan;
+    if numel(plan) ~= 10
+        error('sim_dume:InvalidPickPlacePlan', ...
+            'A Pick & place sequence must contain exactly ten waypoints.');
+    end
+    state.PlanTargets = zeros(numTrackedCoordinates(),10);
+    state.PlanDurations = zeros(1,10);
+    state.PlanHolds = zeros(1,10);
+    state.PlanPhases = zeros(1,10);
+    for k = 1:10
+        entryMessage = message;
+        entryMessage.pose_deg = plan(k).pose_deg;
+        entryMessage.scene.ball.center_mm = plan(k).ball_center_mm;
+        state.PlanTargets(:,k) = poseFromBridgeMessage( ...
+            entryMessage, gripperOpenDeg, gripperClosedDeg, ...
+            message.scene.ball.radius_mm);
+        state.PlanDurations(k) = plan(k).move_duration_s;
+        state.PlanHolds(k) = plan(k).hold_duration_s;
+        phase = normalizeChar(plan(k).ball_phase);
+        if strcmp(phase, 'gripper')
+            state.PlanPhases(k) = 2;
+        elseif strcmp(phase, 'drop')
+            state.PlanPhases(k) = 3;
+        else
+            state.PlanPhases(k) = 1;
+        end
+    end
+    state.SequenceKey = sequenceKey;
+    state.PlanIndex = 1;
+    state.PlanActive = 1;
+    state.ActivePhase = state.PlanPhases(1);
+    state.StartPose = position;
+    state.StartVelocity = zeros(numTrackedCoordinates(),1);
+    state.StartAcceleration = zeros(numTrackedCoordinates(),1);
+    state.TargetPose = state.PlanTargets(:,1);
+    state.StartTime = simTime;
+    state.Duration = max(state.PlanDurations(1), eps);
+    state.PlanHoldUntil = wallNow + state.Duration + state.PlanHolds(1);
+    state = updateTrajectoryCoefficients(state, state.Duration);
+end
+
+if state.PlanActive && wallNow >= state.PlanHoldUntil
+    state.ActivePhase = state.PlanPhases(state.PlanIndex);
+    if state.PlanIndex < 10
+        previousPhase = state.ActivePhase;
+        state.PlanIndex = state.PlanIndex + 1;
+        state.ActivePhase = previousPhase;
+        state.StartPose = position;
+        state.StartVelocity = zeros(numTrackedCoordinates(),1);
+        state.StartAcceleration = zeros(numTrackedCoordinates(),1);
+        state.TargetPose = state.PlanTargets(:,state.PlanIndex);
+        state.StartTime = simTime;
+        state.Duration = max(state.PlanDurations(state.PlanIndex), eps);
+        state.PlanHoldUntil = wallNow + state.Duration + ...
+            state.PlanHolds(state.PlanIndex);
+        state = updateTrajectoryCoefficients(state, state.Duration);
+    else
+        state.PlanActive = 0;
+        state.StartPose = position;
+        state.StartVelocity = zeros(numTrackedCoordinates(),1);
+        state.StartAcceleration = zeros(numTrackedCoordinates(),1);
+        state.TargetPose = position;
+        state.StartTime = simTime;
+        state.Duration = eps;
+        state = updateTrajectoryCoefficients(state, state.Duration);
+    end
+end
+if state.PlanActive && state.PlanIndex >= 1
+    planStepWallStart = state.PlanHoldUntil - state.Duration - ...
+        state.PlanHolds(state.PlanIndex);
+    trajectoryTime = state.StartTime + max(0, wallNow-planStepWallStart);
+else
+    trajectoryTime = simTime;
+end
+[position, velocity, acceleration] = evaluateTrajectory( ...
+    state, trajectoryTime, state.Duration);
+attached = state.PlanActive && state.PlanIndex >= 1 && ...
+    state.ActivePhase == 2;
+end
+
+function key = sequenceKeyFromMessage(message)
+id = normalizeChar(message.sequence_id);
+key = hex2dec(id(1:min(12,numel(id))));
 end
 
 function updatePoseSource(block)
@@ -283,7 +424,10 @@ state = struct('TargetPose', target(:), 'StartPose', target(:), ...
     'StartVelocity', zeros(n,1), 'StartAcceleration', zeros(n,1), ...
     'StartTime', startTime, 'Duration', duration, ...
     'IsLivePose', double(isLivePose), 'LastBridgeTimestamp', timestamp, ...
-    'LastUpdatePeriod', 0);
+    'LastUpdatePeriod', 0, 'PlanTargets', zeros(n,10), ...
+    'PlanDurations', zeros(1,10), 'PlanHolds', zeros(1,10), ...
+    'PlanPhases', zeros(1,10), 'PlanIndex', 0, 'PlanActive', 0, ...
+    'ActivePhase', 0, 'SequenceKey', -1, 'PlanHoldUntil', 0);
 state = updateTrajectoryCoefficients(state, duration);
 end
 
@@ -303,15 +447,18 @@ n = numTrackedCoordinates();
 packedState = [state.TargetPose(:); state.StartPose(:); state.StartVelocity(:); ...
     state.StartAcceleration(:); state.C0(:); state.C1(:); state.C2(:); state.C3(:); ...
     state.C4(:); state.C5(:); state.StartTime; state.Duration; ...
-    state.IsLivePose; state.LastBridgeTimestamp; state.LastUpdatePeriod];
-if numel(packedState) ~= 10*n + 5
+    state.IsLivePose; state.LastBridgeTimestamp; state.LastUpdatePeriod; ...
+    state.PlanTargets(:); state.PlanDurations(:); state.PlanHolds(:); ...
+    state.PlanPhases(:); state.PlanIndex; state.PlanActive; ...
+    state.ActivePhase; state.SequenceKey; state.PlanHoldUntil];
+if numel(packedState) ~= 20*n + 40
     error('sim_dume:StatePacking', 'Unexpected packed pose state size.');
 end
 end
 
 function state = unpackPoseState(packedState)
 packedState = packedState(:);
-n = (numel(packedState) - 5)/10;
+n = numTrackedCoordinates();
 state.TargetPose = packedState(1:n);
 state.StartPose = packedState(n + (1:n));
 state.StartVelocity = packedState(2*n + (1:n));
@@ -327,6 +474,17 @@ state.Duration = packedState(10*n + 2);
 state.IsLivePose = packedState(10*n + 3);
 state.LastBridgeTimestamp = packedState(10*n + 4);
 state.LastUpdatePeriod = packedState(10*n + 5);
+cursor = 10*n + 6;
+state.PlanTargets = reshape(packedState(cursor:cursor+10*n-1), n, 10);
+cursor = cursor + 10*n;
+state.PlanDurations = packedState(cursor:cursor+9).'; cursor = cursor + 10;
+state.PlanHolds = packedState(cursor:cursor+9).'; cursor = cursor + 10;
+state.PlanPhases = packedState(cursor:cursor+9).'; cursor = cursor + 10;
+state.PlanIndex = packedState(cursor); cursor = cursor + 1;
+state.PlanActive = packedState(cursor); cursor = cursor + 1;
+state.ActivePhase = packedState(cursor); cursor = cursor + 1;
+state.SequenceKey = packedState(cursor); cursor = cursor + 1;
+state.PlanHoldUntil = packedState(cursor);
 end
 
 function [target, message, attached] = waitForTargetChange(block, currentTarget, sampleTime)
@@ -464,7 +622,6 @@ splitPorts = get_param([model '/DumeSplitPosition'], 'PortHandles');
 add_line(model, sourcePorts.Outport(1), splitPorts.Inport(1), 'autorouting', 'on');
 
 q = get_param([model '/DumeSplitPosition'], 'PortHandles');
-
 for k = 1:numel(jointNames)
     jointName = jointNames{k};
     y = 90 + 120*(k-1);
@@ -487,7 +644,8 @@ for k = 1:numel(ballJointNames)
         'InputFilterTimeConstant', '0.001', 'Position', [1370 y 1445 y+55]);
     converterPorts = get_param(converter, 'PortHandles');
     jointPorts = get_param([model '/' jointName], 'PortHandles');
-    add_line(model, q.Outport(channel), converterPorts.Inport(1), 'autorouting', 'on');
+    add_line(model, q.Outport(channel), converterPorts.Inport(1), ...
+        'autorouting', 'on');
     add_line(model, converterPorts.RConn(1), jointPorts.LConn(2), 'autorouting', 'on');
 end
 set_param(model, 'SimulationCommand', 'update');
@@ -618,64 +776,6 @@ end
 
 function point = guiPointToWorld(pointMm)
 point = pointMm(:) / 1000;
-end
-
-function [ballPosition, ballVelocity, ballAcceleration] = ...
-        pickPlaceAttachedBallKinematics(pose, velocity, acceleration)
-% Return the grip-point motion in world XYZ for the local CAD-matched arm.
-% Visual-only contact offset along tool axis (mm). Positive moves ball toward
-% the fingers/tip direction relative to the analytical grip point.
-% Negative seats the ball deeper into the palm (toward wrist/mount).
-ballContactOffsetMm = -6.0;
-pose = pose(:);
-velocity = velocity(:);
-acceleration = acceleration(:);
-if numel(pose) < 4 || numel(velocity) < 4 || numel(acceleration) < 4 || ...
-        any(~isfinite(pose(1:4))) || any(~isfinite(velocity(1:4))) || ...
-        any(~isfinite(acceleration(1:4)))
-    error('SimulationBridge:InvalidPose', ...
-        'Attached-ball kinematics requires four finite arm coordinates.');
-end
-
-% Simscape coordinates map to Tk angles as base=-q1, shoulder=q2+90 deg.
-base = -pose(1);
-shoulder = pose(2) + pi/2;
-elbow = pose(3);
-wrist = pose(4);
-baseRate = -velocity(1);
-shoulderRate = velocity(2);
-elbowRate = velocity(3);
-wristRate = velocity(4);
-baseAcceleration = -acceleration(1);
-shoulderAcceleration = acceleration(2);
-elbowAcceleration = acceleration(3);
-wristAcceleration = acceleration(4);
-
-lengths = [0.400, 0.300, 0.4003360257317];
-angles = [shoulder, shoulder + elbow, shoulder + elbow + wrist];
-rates = [shoulderRate, shoulderRate + elbowRate, shoulderRate + elbowRate + wristRate];
-angularAccelerations = [shoulderAcceleration, shoulderAcceleration + elbowAcceleration, ...
-    shoulderAcceleration + elbowAcceleration + wristAcceleration];
-
-wristTotal = shoulder + elbow + wrist;
-radial = sum(lengths .* cos(angles));
-height = 0.150 + sum(lengths .* sin(angles));
-radialRate = -sum(lengths .* sin(angles) .* rates);
-heightRate = sum(lengths .* cos(angles) .* rates);
-radialAcceleration = -sum(lengths .* (cos(angles) .* rates.^2 + sin(angles) .* angularAccelerations));
-heightAcceleration = sum(lengths .* (-sin(angles) .* rates.^2 + cos(angles) .* angularAccelerations));
-
-baseCos = cos(base);
-baseSin = sin(base);
-toolAxis = [cos(wristTotal) * baseCos; cos(wristTotal) * baseSin; sin(wristTotal)];
-ballPosition = [radial * baseCos; radial * baseSin; height] + (ballContactOffsetMm/1000) * toolAxis;
-ballVelocity = [radialRate * baseCos - radial * baseSin * baseRate; ...
-    radialRate * baseSin + radial * baseCos * baseRate; heightRate];
-ballAcceleration = [(radialAcceleration - radial * baseRate^2) * baseCos - ...
-    (2 * radialRate * baseRate + radial * baseAcceleration) * baseSin; ...
-    (radialAcceleration - radial * baseRate^2) * baseSin + ...
-    (2 * radialRate * baseRate + radial * baseAcceleration) * baseCos; ...
-    heightAcceleration];
 end
 
 function message = currentBridgeMessage(stateFile)

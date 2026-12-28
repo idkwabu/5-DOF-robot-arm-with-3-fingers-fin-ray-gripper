@@ -51,6 +51,9 @@ RANDOM_INSET_MM = 5.0
 # smoothness without changing the 16 ms tick cadence.
 PICK_PLACE_FRAMES_PER_MOVE = ra.VIZ_ANIM_FRAMES
 FAST_DWELL_FRAMES = 2
+MATLAB_PICK_PLACE_MOVE_S = 0.4
+MATLAB_PICK_PLACE_HOLD_S = 0.1
+MATLAB_PICK_PLACE_TOTAL_S = 5.0
 # The 2D map shows every XY point inside the arm's practical maximum reach.
 # Its inner radius uses the largest ball plus the collision margin, so any
 # point in the blue annulus stays safe for every random radius.
@@ -334,12 +337,11 @@ class PickPlaceController:
             return (pp.BALL_AT_PICK, self.spawn_point)
         index = min(max(self.bridge_waypoint_index - 1, 0), len(self.waypoints) - 1)
         waypoint = self.waypoints[index]
-        center = waypoint.ball_center
-        if center is None:
-            if waypoint.ball_phase == pp.BALL_AT_DROP:
-                center = self.drop_point
-            else:
-                center = self.spawn_point
+        center = (
+            self.drop_point
+            if waypoint.ball_phase == pp.BALL_AT_DROP
+            else self.spawn_point
+        )
         return waypoint.ball_phase, center
 
     def _pose_for_frame(self, frame: pp.Frame) -> dict[str, float]:
@@ -358,7 +360,6 @@ class PickPlaceController:
             opening=frame.opening,
             target=None,
             ball_phase=phase,
-            ball_center=center,
         )
         try:
             msg = self._bridge_message("frame", pose, frame, waypoint)
@@ -633,12 +634,21 @@ class PickPlaceController:
         if self.run_started_at is None:
             self.run_started_at = time.perf_counter()
         now = time.perf_counter()
-        duration_ms = (frame_count - 1) * ra.VIZ_ANIM_FRAME_MS
-        elapsed_ms = max(0.0, (now - self.run_started_at) * 1000.0)
-        progress = (
-            min(1.0, elapsed_ms / duration_ms) if duration_ms > 0 else 1.0
+        initial_hold_frames = self._animation_timing()[1]
+        approach_and_settle_s = (
+            MATLAB_PICK_PLACE_MOVE_S + MATLAB_PICK_PLACE_HOLD_S
         )
-        index = min(int(progress * (frame_count - 1)), frame_count - 1)
+        playback_s = max(0.0, MATLAB_PICK_PLACE_TOTAL_S - approach_and_settle_s)
+        playback_frames = max(1, frame_count - 1 - initial_hold_frames)
+        elapsed_s = max(0.0, now - self.run_started_at)
+        if elapsed_s < approach_and_settle_s:
+            index = 0
+        else:
+            progress = min(1.0, (elapsed_s - approach_and_settle_s) / playback_s)
+            index = min(
+                initial_hold_frames + int(progress * playback_frames),
+                frame_count - 1,
+            )
 
         self.draw_frame(self.frames[index])
         # Wall-clock pacing can skip displayed frames after a slow redraw. Walk
@@ -679,10 +689,13 @@ class PickPlaceController:
         # Aim at the next absolute tick, not "N ms after this draw finished".
         # A slow redraw therefore skips a frame instead of stretching the run.
         self.run_tick = max(self.run_tick, index + 1)
-        next_at = (
-            self.run_started_at
-            + self.run_tick * ra.VIZ_ANIM_FRAME_MS / 1000.0
-        )
+        if elapsed_s < approach_and_settle_s:
+            next_at = self.run_started_at + approach_and_settle_s
+        else:
+            frame_interval = playback_s / playback_frames
+            next_at = self.run_started_at + approach_and_settle_s + max(
+                1, self.run_tick - initial_hold_frames
+            ) * frame_interval
         delay_ms = max(0.0, (next_at - time.perf_counter()) * 1000.0)
         self.after_job = self.root.after(int(delay_ms), self.after_fired)
 
@@ -739,6 +752,24 @@ class PickPlaceController:
         if self.spawn_point is None or self.drop_point is None:
             raise RuntimeError("Pick/place scene is missing spawn or destination data.")
         ball = frame.ball
+        sequence_plan = []
+        for index, item in enumerate(self.waypoints):
+            phase = item.ball_phase
+            center = item.ball_center
+            if center is None:
+                center = (
+                    self.drop_point if phase == pp.BALL_AT_DROP
+                    else self.spawn_point
+                )
+            sequence_plan.append({
+                "index": index,
+                "name": item.name,
+                "pose_deg": pp.pose_from_waypoint(item),
+                "ball_phase": phase,
+                "ball_center_mm": [float(center.x), float(center.y), float(center.z)],
+                "move_duration_s": MATLAB_PICK_PLACE_MOVE_S,
+                "hold_duration_s": MATLAB_PICK_PLACE_HOLD_S,
+            })
         return {
             "protocol_version": PROTOCOL_VERSION,
             "sequence_id": self.bridge_sequence_id,
@@ -750,10 +781,12 @@ class PickPlaceController:
                 "name": waypoint.name,
                 "ball_phase": waypoint.ball_phase,
             },
-            "sequence_duration_s": (
-                max(0, len(self.frames) - 1)
-                * ra.VIZ_ANIM_FRAME_MS / 1000.0
-            ),
+            "sequence_duration_s": MATLAB_PICK_PLACE_TOTAL_S,
+            # Repeated on each event because this bridge is a latest-value
+            # mailbox. MATLAB can recover the complete ordered sequence even
+            # when a waypoint event is immediately followed by a frame event.
+            "sequence_plan": sequence_plan,
+            "matlab_sequence_duration_s": MATLAB_PICK_PLACE_TOTAL_S,
             "pose_deg": pose,
             "scene": {
                 "coordinate_frame": "gui_world_xyz_up",

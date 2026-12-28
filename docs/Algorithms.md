@@ -796,6 +796,14 @@ The AK drivers must be put into servo mode and have CAN status enabled with Cube
 
 `sim_dume.m` waits with Simulink time stationary while a live pose is unchanged. A changed pose starts a 10 ms quintic sampled every 2 ms; a newer pose replaces the target from the current kinematics. After the move settles, the S-function waits for the next angle change. The Simulink-PS converters derive derivatives with a 1 ms filter for the constrained joints. Simulation time, signal, state, and operating-point logging are disabled.
 
+For Pick & place, the GUI sends the complete ordered ten-waypoint plan with
+every bridge event. The root `sim_dume.m` follows that plan on a five-second
+wall-clock schedule: 0.4 seconds of movement and 0.1 seconds of hold per
+waypoint. It interpolates the world-space ball centers supplied by the plan;
+the root follower does not use a CAD palm sensor or attach the ball to the arm.
+The local runner under `MatlabSim/pick_place_Matlab/` has separate attached-ball
+kinematics.
+
 ```mermaid
 flowchart LR
     R[robot_state.json] --> S[Load + validate + normalize gripper]
