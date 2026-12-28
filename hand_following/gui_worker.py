@@ -96,4 +96,4 @@ class HandCameraWorker:
                 try:
                     camera.close()
                 except Exception:
-                    pass\n
+                    pass
