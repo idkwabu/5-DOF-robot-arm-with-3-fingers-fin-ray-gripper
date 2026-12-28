@@ -60,7 +60,7 @@ class MappingConfig:
     base_max: float = -180.0
     joint1_min: float = 180.0
     joint1_max: float = 0.0
-    joint2_gain: float = 1.0
+    joint2_gain: float = -1.0
     roll_gain: float = 1.0
     pinch_closed_ratio: float = 0.08
     mirrored: bool = True

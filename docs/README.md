@@ -6,7 +6,7 @@ Project documentation that is more detailed than the top-level README.
 
 | File | Purpose |
 |---|---|
-| `Algorithms.md` | Maintainer-facing report of the math and algorithms used across the project (kinematics, IK modes, interpolation, pick/place planning, deterministic language parsing and local coordinate IK, the Ollama tool-agent fallback, control mappings, bridge protocol, verification workflows). |
+| `Algorithms.md` | Maintainer-facing report of the math and algorithms used across the project, including the embedded Hand following page, direct-joint mapping with reversed default wrist-bend gain, simulation-only pose bridge path, and standalone CLI state output. |
 | `KINEMATICS_FK_IK.txt` | Focused FK/IK derivation note for the current arm/gripper model. |
 | `Dum-E_Technical_Overview.docx` | Generated technical overview document. |
 | `DUM_E_4DOF_Tai_lieu_ky_thuat.docx` | Vietnamese technical document from an earlier 4-DOF design stage. Historical reference only; it predates the current 5-DOF model and the `mind/` language system. |

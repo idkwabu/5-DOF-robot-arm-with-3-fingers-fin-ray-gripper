@@ -47,7 +47,7 @@ Read this section before assuming any of the above works on hardware.
 | Ollama tool agent | Working with `qwen3:8b`; requires Ollama running locally; slower than the parser |
 | **Hardware / motors** | ESP32 + native CubeMars CAN controls five AK V3 actuators; an MG996R handles the gripper. Bench calibration is required. |
 | **"Fin-ray" gripper** | **Kinematic only.** Three rigid *curled* fingers (a circular arc of fixed curvature — no joint along a finger). No tendons, no underactuation, no compliant elements. The opening swings the whole finger and is animated, but never changes the reach. |
-| Hand / gesture recognition | Working. `hand_following/` maps screen position and wrist orientation directly to joint angles (stem-down `joint3`, no IK) and writes `robot_state.json`. The old `features_macro/hand_recognition.py` placeholder was removed. |
+| Hand / gesture recognition | Working. The main `Dum-E.py` GUI has a Hand following page with an embedded webcam preview that maps palm pose directly to joints and publishes MATLAB simulation poses. The standalone `hand_following/` CLI can also write `robot_state.json` for hardware mirroring. |
 | Keyboard control | Working on Windows. `keyboard_control/keyboard_control.py` jogs the six state values with held keys. |
 
 The repository name says "fin-ray" because that is the intended end state. What exists
@@ -55,8 +55,10 @@ today is a rigid three-finger gripper whose fingers are curled talons (see the g
 geometry in `movements/robot_arm.py` and `movements/README.md`), not a compliant fin-ray
 or a straight-finger cone. Nothing in the code contradicts that.
 
-The language and GUI layers write pose values to `robot_state.json`. `motor_controller.py`
-streams that file to an ESP32 running `actual_application/motor_control/motor_control.ino`.
+The language layer and GUI modes that mirror to motors write pose values to
+`robot_state.json`. The Hand following page is simulation-only and publishes changed
+poses to `simulation_bridge.json`. `motor_controller.py` streams the motor state file
+to an ESP32 running `actual_application/motor_control/motor_control.ino`.
 The five AK V3 actuators receive the same signed joint degrees that the simulator uses.
 Only the gripper changes units on the wire: normalized closure `0..1` becomes MG996R
 degrees `0..180` (`0` open, `180` closed).
@@ -151,7 +153,7 @@ unchanged and the CLI/GUI reports the exact fix (`ollama serve` / `ollama pull q
 
 | Command | What it is |
 |---|---|
-| `python Dum-E.py` | Main GUI: text box, live 3D preview, parser, Keyboard and Pick & place modes |
+| `python Dum-E.py` | Main GUI: text box, live 3D preview, parser, Keyboard, Hand following and Pick & place modes |
 | `python Dum-E-2finger.py` | Full Dum-E GUI with two symmetrical fingers; every mode, including Pick & place, uses that config |
 | `python pick_place_demo/ball_pick_place_demo.py` | Standalone ball-pick demo window backed by the same shared controller as `Dum-E.py` |
 | `python mind/mind.py` | The brain on its own, as a CLI. Useful for debugging the pipeline |
@@ -244,7 +246,7 @@ only `Thinking...`.
 
 | File | Responsibility |
 |---|---|
-| `Dum-E.py` | Main GUI. Imports the parser, state files, kinematics, renderer, keyboard controller, pick-place controller and Tk widgets from the shared modules, re-exporting the legacy adapter API for launchers and tests. |
+| `Dum-E.py` | Main GUI. Imports the parser, state files, kinematics, renderer, keyboard and hand-following controllers, pick-place controller and Tk widgets from the shared modules, re-exporting the legacy adapter API for launchers and tests. |
 | `Dum-E-2finger.py` | Launches the main GUI with the same parser and kinematics, configured for two symmetrical fingers via `RobotConfig(gripper_fingers=2)`. |
 | `dume_compat.py` | Shared legacy Dum-E config, kinematics and renderer adapters over `movements/robot_arm.py`; re-exported by `Dum-E.py` so older scripts keep working. |
 | `core/state_utils.py` | Shared conversion between persisted six-value robot state and `JointAngles`, used by the GUI, keyboard simulator and pick-place controller. |
@@ -1039,8 +1041,9 @@ committed scripts — the rest were run ad hoc and are not in the repository.
 | Resolver suite | `tests/test_resolver.py` | **788 checks, 0 failed** (current) |
 | Tool-layer suite | `tests/test_mind_tools.py` | **57 checks, 0 failed** (current) |
 | Agent-loop suite | `tests/test_agent.py` | **22 checks, 0 failed** (fake client, no server) |
-| Root unittest suite | `tests/` | **158 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv) |
+| Root unittest suite | `tests/` | **164 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv; includes Hand following page integration) |
 | Pick-place unittest suite | `tests/pick_place/` | **60 tests, 0 failures, 0 errors** (current, Python 3.13 / .venv) |
+| Hand-following suite | `hand_following/test_hand_recognition.py` | **25 tests, 0 failures, 0 errors** (current; mapping, controller, and CLI behavior) |
 | Static analysis | `pyrightconfig.json` | Not rerun in this session |
 | FK -> IK -> FK round-trip | `robot_arm.verify_fk_ik()` | **40 / 40** at 0.000000 mm |
 | Parser fast path | ad hoc | Known commands and bare coordinate IK emit locally; no agent/Ollama import |
@@ -1061,7 +1064,7 @@ The root and pick-place suites were repaired in this revision. Missing legacy
 aliases are re-exported from `dume_compat.py`, `gui/robot_arm_gui.py` and
 `pick_place_demo/ball_pick_place_demo.py`; stale keyboard, renderer and
 pick-place geometry expectations now follow the current CAD-based source
-behavior. All five Python suites listed above are green.
+behavior. All six Python suites listed above are green.
 
 Reproduce the committed checks with:
 
@@ -1069,6 +1072,9 @@ Reproduce the committed checks with:
 python tests/test_resolver.py
 python tests/test_mind_tools.py
 python tests/test_agent.py
+python -m unittest discover -s tests -p 'test_*.py'
+python -m unittest discover -s tests/pick_place -p '*_test.py'
+python hand_following/test_hand_recognition.py
 ```
 
 ---

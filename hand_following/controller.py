@@ -169,12 +169,15 @@ class HandFollower:
         args: argparse.Namespace,
         *,
         clock: Callable[[], float] = time.perf_counter,
+        baseline: Optional[Dict[str, float]] = None,
+        monitor_external_state: bool = True,
     ) -> None:
         self.args = args
         self._clock = clock
-        baseline = load_state(args.state)
-        self.calibration = Calibration(baseline=baseline)
-        self.smoother = Smoother(baseline, args.ema, args.deadband, args.poll)
+        initial = load_state(args.state) if baseline is None else dict(baseline)
+        self.monitor_external_state = monitor_external_state
+        self.calibration = Calibration(baseline=initial)
+        self.smoother = Smoother(initial, args.ema, args.deadband, args.poll)
         self.mapping = mapping_from_args(args)
         self.rate_limiter = PoseRateLimiter(args.poll)
 
@@ -184,20 +187,25 @@ class HandFollower:
         self.previous_feature: Optional[HandFeatures] = None
         self.last_seen = 0.0
         self.last_written: Dict[str, float] = dict(self.smoother.value)
-        self._last_own_payload: Dict[str, float] = dict(baseline)
+        self._last_own_payload: Dict[str, float] = dict(initial)
         self._last_step: Optional[float] = None
         self.status_note = ""
 
     # -- calibration ----------------------------------------------------
-    def finish_calibration(self, samples: Iterable[HandFeatures]) -> None:
+    def finish_calibration(
+        self,
+        samples: Iterable[HandFeatures],
+        *,
+        baseline: Optional[Dict[str, float]] = None,
+    ) -> None:
         """Adopt averaged samples as neutral for wrist/pinch at the current arm pose."""
         neutral = average_features(samples)
-        baseline = load_state(self.args.state)
-        self.calibration.baseline = baseline
+        current = load_state(self.args.state) if baseline is None else dict(baseline)
+        self.calibration.baseline = current
         self.calibration.neutral = neutral
-        self.smoother.value = dict(baseline)
-        self.last_written = dict(baseline)
-        self._last_own_payload = dict(baseline)
+        self.smoother.value = dict(current)
+        self.last_written = dict(current)
+        self._last_own_payload = dict(current)
         self.rate_limiter.reset()
         self.active = True
         self.paused = False
@@ -317,10 +325,11 @@ class HandFollower:
         )
         self._last_step = timestamp
 
-        external = self._read_external_state()
-        if external is not None and pose_changed(external, self._last_own_payload, 1e-3):
-            self._pause_for_external_state(external)
-            return dict(self.smoother.value)
+        if self.monitor_external_state:
+            external = self._read_external_state()
+            if external is not None and pose_changed(external, self._last_own_payload, 1e-3):
+                self._pause_for_external_state(external)
+                return dict(self.smoother.value)
 
         self._update_active(feature, timestamp)
         active_feature = feature if self.active else None

@@ -1,9 +1,11 @@
 # DUM-E direct-joint hand following
 
-`hand_following/` turns palm pose from a webcam into the six values stored in
-`robot_state.json`. It uses the MediaPipe Tasks hand landmarker, maps hand
+`hand_following/` turns palm pose from a webcam into the six values in DUM-E's
+shared pose contract. It uses the MediaPipe Tasks hand landmarker and maps hand
 position and wrist orientation **directly to joint angles** (no Cartesian target
-and no inverse kinematics), and writes smoothed poses at 20 Hz so the existing
+and no inverse kinematics). The main `Dum-E.py` GUI exposes this as a Hand
+following page with an embedded preview and simulation-only bridge publishing.
+The standalone CLI can write smoothed poses at 20 Hz to `robot_state.json` so
 `motor_controller.py` can stream them to the ESP32.
 
 One hand controls the whole arm. Screen position sets `base` and `joint1`
@@ -26,8 +28,12 @@ is running:
 - pinch drives normalized gripper closure;
 - smoothing and elapsed-time rate limits make the motion gradual;
 - the resulting six joint values are clamped to `core/robot_contract.py`
-  `JOINT_LIMITS` and written atomically to `robot_state.json` (and its
-  `mind/robot_state.json` mirror) at 20 Hz.
+  `JOINT_LIMITS` and smoothed before output.
+
+The desktop GUI's Hand following page updates its shared 3D view and publishes
+changed poses to `simulation_bridge.json` at 20 Hz for `sim_dume.m`. It does not
+write either robot state file. The standalone CLI retains the state-file output
+described below, including the mirrored `mind/robot_state.json` file.
 
 You do not need to hold a pose still to issue a command. Moving your palm
 left/right, up/down, bending and rolling your wrist, and pinching your thumb and
@@ -179,6 +185,16 @@ From the repository root, in four commands:
 During calibration, hold one hand relaxed in front of the camera. During control, press `q`
 in the camera window to stop, or `space` to pause/resume. Steps 2 and 4 can be skipped while you are only checking the
 state files; step 4 is required only when you want the physical arm to move.
+
+### Use the Hand following page in Dum-E
+
+Install the same requirements, run `python Dum-E.py`, select **Hand following**,
+and press **Start**. Keep a relaxed hand visible through the three-second
+calibration. The embedded preview and Dum-E's shared 3D arm view then follow the
+hand, and changed poses go to `simulation_bridge.json` for the root
+`sim_dume.m` runner. **Pause** holds the current pose; **Resume** rebaselines
+against the next visible hand; **Stop** releases the camera. This page does not
+write the robot state files or command motor hardware.
 
 ---
 
@@ -355,7 +371,8 @@ without running an IK solver.
 | `--calibration-seconds SECONDS` | Neutral wrist/pinch calibration duration (default `3.0`) |
 | `--base-min DEG`, `--base-max DEG` | `base` at display left / right (default `180`, `-180`) |
 | `--joint1-min DEG`, `--joint1-max DEG` | `joint1` at display top / bottom (default `180`, `0`) |
-| `--joint2-gain`, `--roll-gain` | Signed multipliers for wrist bend and roll (default `1.0`) |
+| `--joint2-gain` | Signed wrist-bend multiplier (default `-1.0`, reversing the prior bend response) |
+| `--roll-gain` | Signed wrist-roll multiplier (default `1.0`) |
 | `--pinch-closed-ratio` | Normalized pinch distance treated as fully closed (default `0.08`) |
 | `--min-detection-confidence`, `--min-tracking-confidence` | MediaPipe thresholds (default `0.6`) |
 | `--no-mirror` | Do not flip the camera preview horizontally (also flips `view_x` in the mapping) |
@@ -373,6 +390,7 @@ without running an IK solver.
 | `hand_following/mapping.py` | Direct screen-to-joint mapper, wrist offsets, stem-down `joint3`, pinch |
 | `hand_following/controller.py` | Calibration state machine, hand tracking, time-based smoothing, state writes |
 | `hand_following/camera.py` | Lazy OpenCV/MediaPipe capture, model cache, preview overlay and HUD |
+| `hand_following/gui_worker.py` | Background camera capture worker used by the embedded Dum-E page; it never calls Tk |
 | `hand_following/hand_recognition.py` | CLI entry point (`python hand_following/hand_recognition.py`) and convenience re-exports |
 | `hand_following/__main__.py` | Entry point for `python -m hand_following` |
 | `hand_following/test_hand_recognition.py` | Camera-free unit tests for mapping, smoothing and state arbitration |

@@ -1,6 +1,6 @@
 # `core/` — shared contracts and state helpers
 
-This folder contains the small shared primitives used by the GUI, language runtime, keyboard and hand-following controllers, pick-and-place code, and bridges. It has no hardware or UI dependencies.
+This folder contains shared primitives used by the GUI, language runtime, keyboard and hand-following controllers, pick-and-place code, and bridges. It has no hardware or UI dependencies. The standalone hand-following CLI writes state files; the embedded Dum-E Hand following page publishes simulation poses through the bridge without writing hardware state.
 
 ## Files
 
@@ -10,7 +10,7 @@ This folder contains the small shared primitives used by the GUI, language runti
 | `robot_contract.py` | Canonical joint limits/ranges (`JOINT_LIMITS`), normalized gripper closure semantics (`0.0=open`, `1.0=closed`), legacy percent-to-closure conversion (`normalize_gripper_value`), and Windows-safe atomic replace retry (`replace_with_retry`). |
 | `state_utils.py` | Conversions between persisted state keys and `movements.robot_arm.JointAngles`: `state_to_angles()` and `pose_from_angles()`. Defines the canonical 6-key pose schema. |
 | `state_io.py` | Atomic JSON writes (`write_json_atomic`) and pose-file writes (`write_pose_files`) with temp-file replace/cleanup behavior. Also includes `PoseRateLimiter` for throttled live pose publishing. |
-| `simulation_bridge.py` | Validates and publishes GUI/sequence events to `simulation_bridge.json` (pose and pick-place event envelopes) using the shared contract. |
+| `simulation_bridge.py` | Validates and publishes GUI/sequence events to `simulation_bridge.json` (pose and pick-place event envelopes), including poses from Dum-E's Hand following page, using the shared contract. |
 
 ## State schema (canonical)
 

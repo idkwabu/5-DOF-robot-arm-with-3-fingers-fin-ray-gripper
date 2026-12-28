@@ -280,7 +280,7 @@ def fig_architecture():
     inputs = [
         ("Natural language", "mind/mind.py parser + local IK + mind/agent.py tool agent"),
         ("Keyboard", "keyboard_control/keyboard_control.py"),
-        ("Palm pose", "hand_following/ (direct joint mapping, stem down)"),
+        ("Palm pose", "Dum-E Hand following page; standalone CLI also available"),
         ("Joint / XYZ GUI", "gui/pose.py + movements/robot_arm.py"),
         ("Pick & place GUI", "pick_place_demo/pick_place_gui.py"),
     ]
@@ -305,8 +305,8 @@ def fig_architecture():
         facecolor="#FFF4D6", edgecolor="#A97A00", linewidth=1.4,
     )
     ax.add_patch(pose)
-    ax.text(5.37, 5.55, "Shared pose contract", ha="center", fontsize=9, weight="bold", color="#6B4E00")
-    ax.text(5.37, 5.05, "robot_state.json", ha="center", fontsize=7.6, family="monospace")
+    ax.text(5.37, 5.55, "Six-value pose contract", ha="center", fontsize=9, weight="bold", color="#6B4E00")
+    ax.text(5.37, 5.05, "GUI memory / state / bridge", ha="center", fontsize=7.0, family="monospace")
     ax.text(
         5.37, 4.55,
         "base, joint1..3,\ngripper_roll, gripper",
@@ -534,7 +534,7 @@ def build_report() -> None:
     h1(doc, "1. Executive Summary")
     para(
         doc,
-        "Dum-E is a desktop robot-arm project that combines natural-language command handling, a deterministic parser with an Ollama tool-calling agent fallback, closed-form kinematics, Tkinter/Matplotlib visualization, keyboard and webcam control, an ESP32 motor bridge, and MATLAB/Simscape physical simulation. The system is organized around a single six-value joint contract. Every input mode produces the same pose representation, and every consumer - the renderer, the motor controller, and the simulation bridge - reads from that representation.",
+        "Dum-E is a desktop robot-arm project that combines natural-language command handling, a deterministic parser with an Ollama tool-calling agent fallback, closed-form kinematics, Tkinter/Matplotlib visualization, keyboard and webcam control, an ESP32 motor bridge, and MATLAB/Simscape simulation. Every mode uses the same six-value pose contract. The Hand following page updates Dum-E's in-memory pose and shared renderer and publishes simulation-only poses to the MATLAB bridge; it does not write hardware state files. The standalone hand-following CLI remains able to write those state files.",
     )
     para(
         doc,
@@ -550,7 +550,7 @@ def build_report() -> None:
             ["Tkinter GUIs", "Working", "Dum-E.py, gui/, pick_place_demo/"],
             ["Ollama tool agent", "Working with qwen3:8b; needs a local Ollama server", "mind/agent.py, mind/tools.py"],
             ["Motor hardware bridge", "ESP32 + native CubeMars CAN; requires bench calibration", "motor_controller.py, actual_application/motor_control/"],
-            ["Hand / vision control", "Working direct-joint controller with stem-down joint3", "hand_following/"],
+            ["Hand / vision control", "Embedded GUI page with direct-joint mapping, stem-down joint3, simulation-only bridge output", "Dum-E.py, hand_following/"],
             ["Keyboard control", "Working on Windows", "keyboard_control/"],
             ["Simscape integration", "Four MATLAB runners, URDF/mesh data", "sim_dume.m, MatlabSim/"],
         ],
@@ -571,7 +571,7 @@ def build_report() -> None:
         [
             ["Gripper", "Rigid three-finger curled talon; two-finger variant", "Compliant fin-ray tendons/underactuation"],
             ["Language", "Deterministic parser with local coordinate IK + Ollama qwen3:8b tool agent, 13 presets", "Ambiguous requests need Ollama; classifier archived"],
-            ["Control inputs", "Text, keyboard, palm pose, joint/XYZ GUI, pick-place GUI", "hearing/ and agent/ root directories are empty"],
+            ["Control inputs", "Text, keyboard, hand following, joint/XYZ GUI, pick-place GUI", "hearing/ and agent/ root directories are empty"],
             ["Simulation", "Simscape v2, v3, and pick-place followers", "Validated CAD inertia model (estimates are preliminary)"],
             ["Deployment", "Python entry points; run from source", "Frozen bundle unsupported; model lives in Ollama"],
         ],
@@ -594,7 +594,7 @@ def build_report() -> None:
     figure(doc, fig_architecture(), "Figure 1. Input modes, shared pose contract, and consumers.")
     para(
         doc,
-        "All input modes converge on robot_state.json, a six-key pose file. The main GUI mirrors brain state into that file and publishes selected GUI poses to simulation_bridge.json. The motor controller watches the root state file for changes; Simscape followers watch the bridge for poses and pick-place session events.",
+        "All input modes produce the same six-key pose shape. Most state-writing modes mirror that pose to robot_state.json; the main GUI also publishes selected poses to simulation_bridge.json. The Hand following page is simulation-only: it updates the shared in-memory GUI pose and publishes changed poses directly to the bridge without writing robot_state.json or mind/robot_state.json. The motor controller watches the root state file; root sim_dume.m watches the bridge for poses and pick-place events.",
     )
     table(
         doc,
@@ -610,7 +610,7 @@ def build_report() -> None:
             ["pick_place_demo/pick_place_gui.py", "Tk controller and simulation event publishing", "Dum-E.py, standalone demo"],
             ["gui/animation.py, view.py, view_limits.py, pose.py, widgets.py", "Zoom, view bounds, absolute-tick pacing, XYZ solving, widgets", "All Tk views"],
             ["keyboard_control/", "Held-key jogging and Tk keyboard simulator", "Dum-E.py, standalone controller"],
-            ["hand_following/", "MediaPipe landmark extraction, direct joint mapping, wrist calibration, smoothing", "Standalone webcam loop"],
+            ["hand_following/", "MediaPipe landmarks, direct-joint map, wrist calibration, smoothing and background camera worker", "Dum-E Hand following page and standalone webcam CLI"],
             ["motor_controller.py", "JSON polling, validation, degree CSV, echo verification", "ESP32 motor firmware"],
             ["sim_dume.m and MatlabSim/", "Simscape followers and CAD data", "MATLAB / Simscape runtime"],
         ],
@@ -620,7 +620,7 @@ def build_report() -> None:
     h2(doc, "3.1 Main host composition")
     para(
         doc,
-        "Dum-E.py (approximately 1,460 lines) is the main Tk host. It imports brain helpers, the kinematics facade, shared view helpers, the keyboard library, and the pick-place controller; stores canonical file paths; mirrors brain state to the root file; and publishes GUI poses to the bridge. Dum-E-2finger.py is a thin launcher that sets RobotConfig(gripper_fingers=2). dume_compat.py provides legacy adapters over the canonical RobotArm implementation.",
+        "Dum-E.py is the main Tk host. Its Hand following page runs camera capture and MediaPipe detection on a worker thread, then performs calibration, in-memory pose updates, shared 3D rendering and bridge publishing on Tk's event loop. Hand-page poses do not reach robot_state.json or the motor controller. Dum-E-2finger.py is a thin launcher that sets RobotConfig(gripper_fingers=2), and dume_compat.py provides legacy adapters over the canonical RobotArm implementation.",
     )
 
     # 4
@@ -709,10 +709,10 @@ def build_report() -> None:
         doc,
         "keyboard_control/keyboard_control.py is a continuous jog controller on Windows using GetAsyncKeyState through ctypes. It writes the six state values directly, with virtual-key and jog maps defined near the top of the module. The main GUI embeds the controller as a library rather than opening a second window, and focus handling clears held keys to avoid stuck jogs.",
     )
-    h2(doc, "5.3 Vision: direct-joint palm-pose control")
+    h2(doc, "5.3 Vision: direct-joint palm-pose following")
     para(
         doc,
-        "hand_following/ is a continuous controller, not a gesture launcher. OpenCV and MediaPipe are imported lazily in camera.py so features, mapping and controller tests run without a camera. Twenty-one hand landmarks are reduced to palm centre, 2D and 3D apparent hand size, 3D palm normal, forearm axis, pinch ratio, confidence, and label. Instead of a Cartesian target and IK solve, screen position maps directly to absolute base/joint1 angles, wrist bend/roll offset joint2/gripper_roll from a neutral hand, pinch drives gripper closure, and joint3 is recomputed every frame to keep the L3 stem pointing straight down (joint1 + joint2 + joint3 == -90 deg, matching the joint3='down' condition from movements/robot_arm.py).",
+        "The Hand following page in Dum-E.py is a continuous controller, not a gesture launcher. OpenCV and MediaPipe are imported lazily so mapping and controller tests can run without a camera. A background worker captures frames and detects 21 hand landmarks; the Tk event loop displays the embedded preview and applies poses to the shared 3D arm. Features include palm centre, 2D/3D apparent hand size, 3D palm normal, forearm axis, pinch ratio, confidence and hand label. Screen position maps directly to absolute base/joint1 angles, wrist bend and roll offset joint2/gripper_roll from neutral, pinch drives gripper closure, and joint3 is recomputed to keep the L3 stem down (joint1 + joint2 + joint3 == -90 deg). No Cartesian target or IK solve is used.",
     )
     table(
         doc,
@@ -720,7 +720,7 @@ def build_report() -> None:
         [
             ["Palm x in display space (mirrored by default)", "absolute base from --base-min (180 deg, left) to --base-max (-180 deg, right)"],
             ["Palm y in display space", "absolute joint1 from --joint1-min (180 deg, top) to --joint1-max (0 deg, bottom)"],
-            ["Palm normal angle about X axis", "joint2 offset from neutral baseline, scaled by --joint2-gain"],
+            ["Palm normal angle about X axis", "joint2 offset from neutral baseline; default --joint2-gain is -1.0, reversing the previous bend response"],
             ["Palm roll about forearm axis", "gripper_roll offset from neutral baseline, scaled by --roll-gain"],
             ["Derived from joint1 and joint2", "joint3 = clamp(-90 - joint1 - joint2), stem down"],
             ["Pinch ratio", "normalized gripper closure; pinch <= 0.08 fully closes"],
@@ -729,7 +729,7 @@ def build_report() -> None:
     )
     para(
         doc,
-        "Calibration captures neutral wrist/pinch features plus a baseline arm pose used for the joint2, gripper_roll and gripper offsets; base and joint1 are absolute and ignore the neutral hand. Every output is clamped to JOINT_LIMITS from core/robot_contract.py. Smoothing applies deadband, EMA, and per-joint rate limits, wrapping base and gripper_roll but using a smaller gripper deadband because gripper is 0..1. CLI defaults include 20 Hz writes, 0.25 EMA, 3 s calibration, and 0.6 confidence thresholds. Runtime requirements are opencv-python>=4.9 and mediapipe>=1.2.0.",
+        "Three-second calibration captures neutral wrist/pinch features plus the current arm pose for joint2, gripper_roll and gripper baselines; base and joint1 remain absolute. The default joint2 gain is -1.0, so positive signed palm-normal rotation decreases joint2; roll gain remains +1.0. Hand swaps and returns after the 0.3 s loss grace rebaseline to the current pose. Every output is clamped to JOINT_LIMITS. The GUI applies deadband, EMA and time-based rate limits and publishes changed poses through simulation_bridge.json at 20 Hz without state-file writes. The standalone CLI can atomically write robot_state.json and mind/robot_state.json. Runtime requirements are opencv-python>=4.9 and mediapipe>=1.2.0.",
     )
 
     # 6
@@ -926,8 +926,9 @@ def build_report() -> None:
             ["Resolver suite", "788 checks, 0 failed"],
             ["Tool-layer suite", "57 checks, 0 failed"],
             ["Agent-loop suite", "22 checks, 0 failed (fake client)"],
-            ["Root unittest suite", "158 tests, 0 failures, 0 errors"],
+            ["Root unittest suite", "164 tests, 0 failures, 0 errors (includes Hand following page integration)"],
             ["Pick-place unittest suite", "60 tests, 0 failures, 0 errors"],
+            ["Hand-following suite", "25 tests, 0 failures, 0 errors"],
             ["Pyright", "Not rerun for this revision"],
             ["FK -> IK -> FK round trip", "40/40 at 0.000000 mm"],
             ["Parser fast-path smoke", "Known commands and bare coordinate IK emit locally; no agent or Ollama import"],
@@ -940,7 +941,7 @@ def build_report() -> None:
     h2(doc, "10.2 Locally executed checks")
     para(
         doc,
-        "The Python suites were re-run in the project's .venv (Python 3.13) for this revision. All five Python suites are green: the deterministic parser, the validated tool layer and the agent loop with a fake client, plus the root and pick-place unittest suites. The resolver suite includes bare 2/3-number coordinates, labeled x/y/z targets and down-first/auto IK selection. The wider-suite drift was repaired by restoring the public compatibility aliases promised by the legacy adapters and by updating stale keyboard, renderer and pick-place geometry expectations to the current CAD-based source behavior.",
+        "The documented Python checks cover six suites: the deterministic parser, validated tool layer and agent loop with a fake client, plus root, pick-place and hand-following unittest suites. The root suite includes the Hand following page integration tests for lifecycle, camera worker, PNG preview encoding, calibration, pause/resume and simulation-only bridge publishing. The resolver suite includes bare 2/3-number coordinates, labeled x/y/z targets and down-first/auto IK selection. Reported counts are 164 root tests, 60 pick-place tests and 25 hand-following tests.",
     )
     table(
         doc,
@@ -950,10 +951,10 @@ def build_report() -> None:
             ["python tests/test_mind_tools.py", "57 checks run, 0 failed"],
             ["python tests/test_agent.py", "22 checks run, 0 failed (fake client)"],
             ["python -m compileall -q hand_following mind core gui movements keyboard_control pick_place_demo tests Dum-E.py Dum-E-2finger.py dume_compat.py motor_controller.py", "Clean compile"],
-            ["python -m unittest discover -s tests -p 'test_*.py'", "158 tests run, 0 failures, 0 errors"],
+            ["python -m unittest discover -s tests -p 'test_*.py'", "164 tests run, 0 failures, 0 errors"],
             ["python -m unittest discover -s tests/pick_place -p '*_test.py'", "60 tests run, 0 failures, 0 errors"],
             ["Fresh import of mind.agent, mind.tools, mind.models.qwen3_8b and both Dum-E.py hosts", "Clean; mind resolves as a package"],
-            ["python hand_following/test_hand_recognition.py", "24 tests, 0 failures, 0 errors"],
+            ["python hand_following/test_hand_recognition.py", "25 tests, 0 failures, 0 errors"],
             ["arduino-cli compile --fqbn esp32:esp32:esp32 actual_application/motor_control", "Not rerun for this revision; previously succeeded"],
         ],
         caption="Table 9. Fresh verification results on the checked-out tree.",
@@ -961,7 +962,7 @@ def build_report() -> None:
     )
     para(
         doc,
-        "Earlier root and pick-place suite failures came from stale fixtures and missing legacy aliases: Dum-E.py now re-exports forward_kinematics, inverse_kinematics and RobotConfig, and the GUI sandbox re-exports span. Stale keyboard, renderer and pick-place geometry expectations were updated to the current CAD-based source behavior, so all five Python suites above are green. The hand_following suite now imports core.robot_contract and core.state_io directly and needs no PYTHONPATH setup.",
+        "The root and pick-place suites include the current compatibility aliases and CAD-based geometry expectations. The hand_following suite imports core.robot_contract and core.state_io directly and needs no PYTHONPATH setup. The root suite includes tests/test_hand_following_gui.py for the embedded GUI lifecycle and bridge path.",
     )
     h2(doc, "10.3 Reproduction commands")
     code(
@@ -970,7 +971,7 @@ def build_report() -> None:
     )
     para(
         doc,
-        "Static counts of legacy unittest definitions: test_robot_arm.py 40, test_dume_runtime.py 44, test_robot_contract.py 5, test_motor_controller.py 10, test_view_limits.py 19, test_keyboard_control.py 18, test_keyboard_gui.py 22, pick-place suites 16/14/30, and hand_following 24. The resolver, tool and agent script suites report individual checks rather than unittest methods, so their counts do not map one-to-one onto files. The hand_following suite sits outside the root tests tree.",
+        "Static counts of legacy unittest definitions: test_robot_arm.py 40, test_dume_runtime.py 44, test_robot_contract.py 5, test_motor_controller.py 10, test_view_limits.py 19, test_keyboard_control.py 18, test_keyboard_gui.py 22, pick-place suites 16/14/30, and hand_following 25. The resolver, tool and agent script suites report individual checks rather than unittest methods, so their counts do not map one-to-one onto files. The hand_following suite sits outside the root tests tree.",
     )
 
     # 11
@@ -1037,12 +1038,12 @@ def build_report() -> None:
         doc,
         ["Command", "Purpose"],
         [
-            ["python Dum-E.py", "Main Tk host: text commands, 3D view, keyboard and pick-place modes"],
+            ["python Dum-E.py", "Main Tk host: Command, Joint angles, XYZ target, Keyboard, Hand following and Pick & place pages"],
             ["python Dum-E-2finger.py", "Main GUI with two-finger gripper configuration"],
             ["python pick_place_demo/ball_pick_place_demo.py", "Standalone ball pick/place window"],
             ["python mind/mind.py", "CLI brain: local parser + coordinate IK fast path with Ollama agent fallback"],
             ["python gui/robot_arm_gui.py", "Kinematics sandbox with sliders, FK/IK, reach envelope"],
-            ["python hand_following/hand_recognition.py", "Continuous direct-joint MediaPipe palm-pose control"],
+            ["python hand_following/hand_recognition.py", "Standalone direct-joint MediaPipe palm-pose CLI; GUI page is in Dum-E.py"],
             ["python keyboard_control/keyboard_control.py", "Windows held-key jog controller"],
             ["python motor_controller.py --port COM3", "Motor watcher / serial bridge"],
             ["ollama pull qwen3:8b", "Install the agent model once; the parser and local coordinate IK need no model"],

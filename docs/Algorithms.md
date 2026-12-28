@@ -13,7 +13,7 @@ It is maintainer-facing and grounded in the current code. Function/file referenc
 | Pick-and-place planning | `movements/pick_place.py`, `pick_place_demo/*` |
 | Natural-language brain | `mind/mind.py`, `mind/agent.py`, `mind/tools.py`, `mind/agent_system_prompt.txt` |
 | Keyboard control | `keyboard_control/keyboard_control.py`, `keyboard_control/keyboard_gui*.py` |
-| Hand/vision control | `hand_following/features.py`, `hand_following/mapping.py`, `hand_following/controller.py`, `hand_following/camera.py`, `hand_following/hand_recognition.py` |
+| Hand/vision control | `Dum-E.py`, `hand_following/features.py`, `hand_following/mapping.py`, `hand_following/controller.py`, `hand_following/camera.py`, `hand_following/gui_worker.py`, `hand_following/hand_recognition.py` |
 | Hardware / bridge | `motor_controller.py`, `actual_application/motor_control/`, `core/simulation_bridge.py` |
 | GUI / adapters / view math | `gui/*.py`, `dume_compat.py`, `Dum-E.py`, `Dum-E-2finger.py` |
 | Tests / agent workflow | `tests/test_resolver.py`, `tests/test_mind_tools.py`, `tests/test_agent.py`, `tests/*` |
@@ -24,12 +24,12 @@ This report is the detailed math/algorithm reference; the README files explain d
 
 | Folder / root area | Responsibility | What runs here |
 |---|---|---|
-| Root (`Dum-E.py`, `Dum-E-2finger.py`, `dume_compat.py`) | User-facing desktop apps and compatibility adapter. | Tkinter GUI modes (command/joint/XYZ/keyboard/pick-place), pose publishing. |
+| Root (`Dum-E.py`, `Dum-E-2finger.py`, `dume_compat.py`) | User-facing desktop apps and compatibility adapter. | Tkinter GUI pages (command/joint/XYZ/keyboard/hand-following/pick-place), pose publishing. |
 | `core/` | Shared source-of-truth contracts and state/bridge plumbing. | Joint limits, gripper normalization, atomic JSON writes, state<->angle mapping, simulation bridge validation/publishing. |
 | `movements/` | Pure robot math/model/planning. | FK/IK, reachability, joint-limit checks, interpolation, gripper geometry, pick-place waypoint/frame planning. |
 | `gui/` | Reusable GUI primitives. | View-limit math, widgets, animation stepping, XYZ pose resolution/verification. |
 | `mind/` | Natural-language command pipeline with deterministic parser, local coordinate IK, and Ollama tool agent. | Parser/resolver, local FK/IK for 2/3-number coordinates, tool schemas and validated handlers, command/state persistence, agent loop. See `mind/README.md`; `old_plan/` archives the retired classifier. |
-| `hand_following/` | Camera-based hand control. | MediaPipe hand landmark extraction, neutral wrist/pinch calibration, direct screen-to-joint position mapping, neutral-anchored wrist offsets, stem-down `joint3`, time-based smoothing/rate limiting, pose writes. |
+| `hand_following/` | Camera-based hand control shared by the desktop GUI and standalone CLI. | MediaPipe landmark extraction, calibration and direct mapping, reversed default wrist-bend gain, neutral-anchored wrist offsets, stem-down `joint3`, smoothing/rate limiting, GUI bridge output and CLI state-file output. |
 | `keyboard_control/` | Keyboard teleop. | Key-state polling (CLI) / Tk key events (GUI), jog integration, clamping, atomic pose writes. |
 | `pick_place_demo/` | Pick-and-place UI/controller layer. | Map/3D rendering, click-to-plan/preview/run, dwell/timing, optional motor mirroring. |
 | `actual_application/` | Embedded firmware. | ESP32 serial parser, CAN servo commands, PWM gripper, watchdog/feedback. |
@@ -45,20 +45,21 @@ flowchart LR
     A[User / sensor input] --> B{Mode}
     B -->|Text| C[mind.mind\nparse + local FK/IK]
     B -->|Keyboard| D[keyboard_control\nheld-key jog]
-    B -->|Hand pose| E[hand_following\ndirect joint mapping]
+    B -->|Hand pose| E[Dum-E Hand following page\nhand_following direct mapping]
     B -->|Pick & place| F[movements.pick_place\nwaypoints/frames]
 
     C -->|abstain| C1[mind.agent + qwen3:8b\nThinking...]
     C1 --> C2[mind.tools\nallow-list + validation]
     C2 --> G
-    C --> G[robot_state.json / robot_command.json]
+    C --> G[Shared six-value pose]
     D --> G
     F --> H[movements.robot_arm\nFK / IK / interpolation]
-    E --> G
     H --> G
-    G --> I[motor_controller.py\nvalidate + serial degrees]
-    G --> J[core.simulation_bridge.py]
-    G --> K[GUI / Simscape / MATLAB consumers]
+    G --> I[State files\nother GUI modes + standalone hand CLI]
+    E --> L[In-memory GUI pose\nshared 3D arm view]
+    E --> J[core.simulation_bridge.py\nhand-following pose event]
+    G --> M[motor_controller.py\nvalidate + serial degrees]
+    J --> N[sim_dume.m / MATLAB]
 ```
 
 ## 0.1 Techniques catalog (applied across the project)
@@ -700,14 +701,18 @@ flowchart TD
 
 ### 9.2 Hand-following mapping (`hand_following/`)
 
-Modules: `features.py` (pure landmark measurements), `mapping.py` (pure direct
-joint mapper), `controller.py` (calibration, hand selection, smoothing, state writes),
-`camera.py` (OpenCV/MediaPipe capture and overlay), `hand_recognition.py` (CLI).
+The main `Dum-E.py` host exposes Hand following as a page beside Command, Joint
+angles, XYZ target, Keyboard, and Pick & place. `gui_worker.py` owns webcam and
+MediaPipe work on a background thread; only the Tk thread renders the embedded
+preview, advances the controller, updates the shared 3D arm, and publishes poses.
+`features.py` extracts measurements, `mapping.py` maps them to joints,
+`controller.py` owns calibration/tracking/smoothing, `camera.py` supplies the
+annotated frame, and `hand_recognition.py` retains the standalone CLI.
 
 This controller uses **direct joint control**, not a Cartesian grip-point target or
-an IK solve. Each frame maps hand features straight to the six canonical state keys
-in `core/robot_contract.py` (`JOINT_LIMITS`), so every commanded angle is bounded
-by construction and there is no unreachable-target hold state.
+an IK solve. Each frame maps hand features straight to the six canonical pose keys
+in `core/robot_contract.py` (`JOINT_LIMITS`), so every output is bounded by
+construction and there is no unreachable-target hold state.
 
 Display coordinates: `view_x = 1 - palm_x` for the default horizontally mirrored
 preview (`--no-mirror` uses `palm_x`), and `view_y = palm_y` with `0` at the top
@@ -718,28 +723,30 @@ and `1` at the bottom. With the defaults (`base` 180° → -180° left-to-right,
 |---|---|---|
 | Screen left ↔ right | `base` | Absolute: `base_min + view_x * (base_max - base_min)` |
 | Screen up ↔ down | `joint1` | Absolute: `joint1_min + view_y * (joint1_max - joint1_min)` |
-| Wrist bend up ↔ down | `joint2` | Baseline + `signed_angle(normal, neutral.normal, X_AXIS) * joint2_gain` |
+| Wrist bend up ↔ down | `joint2` | `baseline - signed_angle(normal, neutral.normal, X_AXIS)` with the default gain `joint2_gain = -1.0` |
 | — | `joint3` | Stem down: `clamp(STEM_DOWN_ANGLE_DEG - joint1 - joint2)` = `-90 - joint1 - joint2` |
 | Wrist roll left ↔ right | `gripper_roll` | Baseline + `signed_angle(normal, neutral.normal, feature.axis) * roll_gain` |
 | Thumb-index pinch | `gripper` | Normalized closure `0` (open) → `1` (closed), unchanged |
 
-`joint2_gain` and `roll_gain` are signed CLI flags (negative inverts direction);
-the wrist offsets and gripper are anchored to the neutral hand captured at
-calibration, added to the arm pose captured at that moment (`baseline`). `base`
-and `joint1` are absolute functions of screen position and ignore the neutral
-hand. `STEM_DOWN_ANGLE_DEG = -90` is imported from `movements/robot_arm.py`: it
-is the world-frame condition `joint1 + joint2 + joint3 == -90°` used by the
-`joint3="down"` IK mode, here enforced algebraically with no IK. `joint3` is
-recomputed every frame after `joint2` and clamped to `[-120°, 120°]`, so at
-extreme `joint1`/`joint2` combinations the stem cannot stay perfectly vertical.
+The default negative `joint2_gain` reverses the previous wrist-bend response;
+`--joint2-gain 1` restores that earlier direction in the CLI. Wrist roll keeps
+its positive default gain. Wrist offsets and gripper are anchored to the neutral
+hand captured during calibration and to the arm pose at that moment (`baseline`).
+`base` and `joint1` are absolute functions of screen position and ignore the
+neutral hand. `STEM_DOWN_ANGLE_DEG = -90` is imported from
+`movements/robot_arm.py`: it is the world-frame condition
+`joint1 + joint2 + joint3 == -90°` used by `joint3="down"` IK, enforced here
+algebraically without IK. `joint3` is recomputed after `joint2` and clamped to
+`[-120°, 120°]`, so extreme `joint1`/`joint2` combinations may not keep the stem
+perfectly vertical.
 
 Pipeline (runtime):
 1. **Capture & detect** landmarks (`CameraBackend`) from webcam (MediaPipe task model); pick the highest-confidence hand.
 2. **Feature extraction** (`extract_features`): palm center `(x, y)` from wrist and four MCP points, 2D and 3D wrist-to-middle-MCP apparent sizes, 3D palm normal, forearm axis, and thumb-index pinch ratio normalized by hand size.
-3. **Calibration** (`HandFollower.finish_calibration`): average a short neutral-hand window for wrist/pinch reference (`calibration.neutral`) and read the current arm pose (`calibration.baseline`). No FK/IK anchor is computed.
+3. **Calibration** (`HandFollower.finish_calibration`): average a three-second neutral-hand sample window for wrist/pinch reference (`calibration.neutral`) and capture the current in-memory arm pose (`calibration.baseline`). No FK/IK anchor is computed. On resume or hand change, wrist/pinch are rebaselined to the current output pose.
 4. **Direct joint mapping** (`direct_position_angles`, `wrist_angles`, `stem_down_joint3`, `gripper_closure`, `map_features_to_pose`): screen position sets absolute `base`/`joint1`; palm-normal pitch and roll about the forearm axis offset `joint2`/`gripper_roll` from the baseline; `joint3 = -90 - joint1 - joint2` keeps the stem down; pinch sets normalized gripper closure. Every value is clamped to `JOINT_LIMITS`. A missing hand holds `current`.
-5. **Tracking & smoothing** (`HandFollower.step`, `Smoother`): hand-loss grace, hand-swap rebaselining, pause/resume (`space`), external state-file arbitration, deadband, EMA and elapsed-time-based per-joint rate limiting.
-6. **Persistence**: `PoseRateLimiter` gates 20 Hz writes; `write_pose_files` atomically writes `robot_state.json` and its `mind/robot_state.json` mirror only when the pose changed.
+5. **Tracking & smoothing** (`HandFollower.step`, `Smoother`): hand-loss grace, hand-swap rebaselining, pause/resume, deadband, EMA and elapsed-time-based per-joint rate limiting. The GUI mode disables file arbitration because its pose is in memory; the standalone CLI retains external state-file arbitration.
+6. **Output by frontend**: the Dum-E page updates the shared renderer and publishes changed `pose` events through `core.simulation_bridge.publish_pose` at 20 Hz. It does not write `robot_state.json` or its mirror. The standalone CLI instead uses `PoseRateLimiter` and atomically writes those two state files; `--dry-run` skips writes.
 
 ```mermaid
 flowchart TD
@@ -751,7 +758,9 @@ flowchart TD
     F --> G[joint3 = -90 - joint1 - joint2, stem down]
     G --> H[Pinch -> gripper closure, clamp to JOINT_LIMITS]
     H --> I[Deadband + EMA + dt rate limit]
-    I --> J[Poll-gated atomic state write]
+    I --> J{Frontend}
+    J -->|Dum-E GUI page| K[Shared 3D view + 20 Hz simulation bridge]
+    J -->|Standalone CLI| L[20 Hz atomic state files]
 ```
 
 ## 10. Hardware and simulation bridge

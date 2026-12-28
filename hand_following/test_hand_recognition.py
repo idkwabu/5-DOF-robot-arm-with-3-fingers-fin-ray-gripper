@@ -84,6 +84,10 @@ def args_for(state: Path, **overrides: object) -> object:
 
 
 class HandRecognitionTests(unittest.TestCase):
+    def test_default_joint2_gain_reverses_the_previous_wrist_bend_response(self) -> None:
+        self.assertEqual(build_parser().parse_args([]).joint2_gain, -1.0)
+        self.assertEqual(MappingConfig().joint2_gain, -1.0)
+
     def test_wrap_deg(self) -> None:
         self.assertAlmostEqual(wrap_deg(181.0), -179.0)
         self.assertAlmostEqual(wrap_deg(-181.0), 179.0)
@@ -190,10 +194,10 @@ class HandRecognitionTests(unittest.TestCase):
             feature, normal=(0.0, math.sin(pitch_radians), -math.cos(pitch_radians))
         )
         joint2, _ = wrist_angles(pitched, calibration, config)
-        self.assertAlmostEqual(joint2, DEFAULT_STATE["joint2"] + 30.0)
-        inverted = MappingConfig(joint2_gain=-1.0)
-        joint2_inv, _ = wrist_angles(pitched, calibration, inverted)
-        self.assertAlmostEqual(joint2_inv, DEFAULT_STATE["joint2"] - 30.0)
+        self.assertAlmostEqual(joint2, DEFAULT_STATE["joint2"] - 30.0)
+        normal = MappingConfig(joint2_gain=1.0)
+        joint2_normal, _ = wrist_angles(pitched, calibration, normal)
+        self.assertAlmostEqual(joint2_normal, DEFAULT_STATE["joint2"] + 30.0)
 
         _, roll = wrist_angles(replace(feature, normal=(1.0, 0.0, 0.0)), calibration, config)
         self.assertAlmostEqual(roll, 90.0)

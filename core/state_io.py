@@ -1,8 +1,10 @@
 """Atomic JSON persistence shared by the robot state writers.
 
-The GUI apps, keyboard controller and hand-following controller all write the same
-``robot_state.json`` shape.  They used to repeat the temp-file/replace dance;
-this module owns it while each caller keeps its own file paths and policy.
+GUI pose writers, the keyboard controller, and the standalone hand-following CLI
+write the same ``robot_state.json`` shape. They used to repeat the
+temp-file/replace dance; this module owns it while each caller keeps its own
+file paths and policy. Dum-E's embedded Hand following page publishes to the
+simulation bridge and does not write these state files.
 """
 from __future__ import annotations
 

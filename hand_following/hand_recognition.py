@@ -127,8 +127,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="joint1 angle in degrees at display bottom (default: 0)",
     )
     parser.add_argument(
-        "--joint2-gain", type=float, default=1.0,
-        help="Wrist bend gain into joint2; negative inverts (default: 1.0)",
+        "--joint2-gain", type=float, default=-1.0,
+        help="Wrist bend gain into joint2; negative is the default mapping",
     )
     parser.add_argument(
         "--roll-gain", type=float, default=1.0,

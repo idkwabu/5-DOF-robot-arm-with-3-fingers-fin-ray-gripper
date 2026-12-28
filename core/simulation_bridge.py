@@ -1,8 +1,10 @@
 """Unified GUI->Simulink bridge for Dum-E simulation.
 
-The GUI publishes poses (manual/command/joint/XYZ/keyboard) and pick&place
-sequence events to ``simulation_bridge.json``. MATLAB's ``sim_dume.m`` reads it.
-``robot_state.json`` remains reserved for the GUI <-> motor controller path.
+The GUI publishes poses (manual/command/joint/XYZ/keyboard/hand-following) and
+pick&place sequence events to ``simulation_bridge.json``. MATLAB's
+``sim_dume.m`` reads it. The embedded Hand following page publishes simulation
+poses here without writing ``robot_state.json``; the root state file remains
+the GUI <-> motor-controller path for modes that enable state mirroring.
 """
 
 from __future__ import annotations

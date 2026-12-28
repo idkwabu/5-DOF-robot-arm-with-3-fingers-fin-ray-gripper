@@ -12,6 +12,7 @@ This folder contains Python unit/integration-style tests for the software side o
 | `test_mind_tools.py` | Agent tool handlers: allow-list, argument validation, joint limits, reach/IK round trips and one-motion commands. |
 | `test_agent.py` | Ollama tool loop with a fake client: step cap, read-only calls, one-motion guard and error fallback. |
 | `test_dume_runtime.py` | Runtime/command handling behavior around the Dum-E app/mind integration. |
+| `test_hand_following_gui.py` | Embedded Hand following page lifecycle, camera worker, PNG preview encoding, calibration, pause/resume and simulation-only bridge publishing. |
 | `test_keyboard_control.py` | Keyboard jog mapping, clamping, and state-write behavior. |
 | `test_keyboard_gui.py` | Keyboard GUI/controller integration behavior. |
 | `test_motor_controller.py` | Motor bridge mapping/validation/serial echo parsing (`motor_controller.py`). |

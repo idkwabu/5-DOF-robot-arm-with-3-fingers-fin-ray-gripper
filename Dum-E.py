@@ -9,9 +9,9 @@ The heavy lifting lives in tested modules:
     gui/view_limits.py           origin-centred zoom/grid view boxes
     gui/widgets.py               small Tk entry/output widgets
 
-This file composes those modules into one Tkinter window: a Command tab, pose
-and XYZ inputs, Keyboard jogging, a ball Pick & place mode, and a single shared
-3D canvas.  It keeps thin adapters for the original single-file API so existing
+This file composes those modules into one Tkinter window: Command, joint and XYZ
+pages, Keyboard jogging, webcam Hand following, ball Pick & place, and one shared
+3D canvas. It keeps thin adapters for the original single-file API so existing
 launchers and tests keep working.
 
 Everything shares ONE angle contract, the one every tool validates and that
@@ -38,6 +38,7 @@ same pose.
 """
 from __future__ import annotations
 
+import base64
 import json
 import queue
 import sys
@@ -87,6 +88,13 @@ from keyboard_gui_support import (  # noqa: E402
     tick_delta as _tick_delta,
 )
 from pick_place_demo import pick_place_gui as pick_gui  # noqa: E402
+from hand_following.controller import (  # noqa: E402
+    HandFollower,
+    pose_changed as hand_pose_changed,
+)
+from hand_following.features import HandFeatures  # noqa: E402
+from hand_following.gui_worker import HandCameraWorker  # noqa: E402
+from hand_following.hand_recognition import build_parser as hand_build_parser  # noqa: E402
 from gui.widgets import (  # noqa: E402
     UI_FONT,
     UI_PAD_X,
@@ -269,7 +277,7 @@ def _pause_keyboard(app) -> None:
 
 
 class DumEApp:
-    """One Tk window with command, pose, target, keyboard and pick-place modes."""
+    """One Tk window with command, pose, target, keyboard, hand and pick modes."""
 
     # Widgets installed by the grid helpers; declared here so static analyzers
     # can see the attributes that ``setattr`` creates at runtime.
@@ -335,6 +343,15 @@ class DumEApp:
         self._closed = False
         self._active_mode: Optional[str] = None
         self._poll_job: Optional[str] = None
+        self.hand_worker: Optional[HandCameraWorker] = None
+        self.hand_follower: Optional[HandFollower] = None
+        self.hand_job: Optional[str] = None
+        self.hand_photo: Optional[tk.PhotoImage] = None
+        self.hand_calibration_samples: list[HandFeatures] = []
+        self.hand_calibrating = False
+        self.hand_calibration_deadline = 0.0
+        self.hand_pose_limiter = PoseRateLimiter(0.05)
+        self.hand_last_published = dict(self.state)
 
         self._build_app(root)
 
@@ -448,6 +465,7 @@ class DumEApp:
                              ("Joint angles", "angles"),
                              ("XYZ target", "target"),
                              ("Keyboard", "keyboard"),
+                             ("Hand following", "hand_following"),
                              ("Pick & place", "pick_place")):
             ttk.Radiobutton(radios, text=label, variable=self.viz_mode,
                             value=value, command=self._toggle_mode).pack(
@@ -505,6 +523,27 @@ class DumEApp:
                   anchor="e", font=VALUE_FONT).pack(side="right")
         ttk.Label(self.keyboard_frame, text=kc.KEY_HELP, justify="left",
                   font=("Consolas", 9)).pack(anchor="nw", pady=(4, 0))
+
+        self.hand_frame = ttk.LabelFrame(tab, text="Hand following",
+                                         padding=(6, PANEL_TOP_PAD))
+        hand_description = ttk.Label(
+            self.hand_frame,
+            text=(
+                "Hold one relaxed hand in view for calibration. Palm position "
+                "controls base/shoulder; wrist pose controls the wrist; pinch "
+                "controls the gripper. Poses are sent to MATLAB only."
+            ),
+            justify="left", font=UI_FONT, wraplength=760,
+        )
+        hand_description.pack(anchor="w", pady=(0, 4))
+        self.hand_preview_label = tk.Label(
+            self.hand_frame, text="Camera preview will appear here",
+            width=48, height=18, anchor="center", bg="#101820", fg="white",
+        )
+        self.hand_preview_label.pack(anchor="w")
+        self.hand_status_var = tk.StringVar(value="Press Start to open the camera.")
+        ttk.Label(self.hand_frame, textvariable=self.hand_status_var,
+                  anchor="w", font=UI_FONT).pack(fill="x", pady=(4, 0))
 
         self.pick_frame = ttk.LabelFrame(tab, text="Ball pick & place",
                                          padding=(6, PANEL_TOP_PAD))
@@ -576,6 +615,23 @@ class DumEApp:
         ttk.Button(self.keyboard_buttons, text="Print (P)",
                    command=self._keyboard_print, padding=(6, 2)).pack(
                        side="left", padx=3)
+
+        self.hand_buttons = ttk.Frame(button_host)
+        self.hand_start_btn = ttk.Button(
+            self.hand_buttons, text="Start",
+            command=self._start_hand_following, padding=(6, 2),
+        )
+        self.hand_start_btn.pack(side="left", padx=3)
+        self.hand_pause_btn = ttk.Button(
+            self.hand_buttons, text="Pause", state="disabled",
+            command=self._toggle_hand_pause, padding=(6, 2),
+        )
+        self.hand_pause_btn.pack(side="left", padx=3)
+        self.hand_stop_btn = ttk.Button(
+            self.hand_buttons, text="Stop", state="disabled",
+            command=self._stop_hand_following, padding=(6, 2),
+        )
+        self.hand_stop_btn.pack(side="left", padx=3)
 
         self.pick_buttons = ttk.Frame(button_host)
         self.pick_run_btn = ttk.Button(
@@ -702,6 +758,8 @@ class DumEApp:
         """Show only the input frame and buttons that belong to this mode."""
         previous = getattr(self, "_active_mode", None)
         mode = self.viz_mode.get()
+        if previous == "hand_following" and mode != "hand_following":
+            self._stop_hand_following("Hand following stopped.")
         if previous == "pick_place" and mode != "pick_place":
             self._exit_pick_mode()
         if mode != "keyboard":
@@ -711,6 +769,7 @@ class DumEApp:
                   getattr(self, "viz_ang", None),
                   getattr(self, "viz_tgt", None),
                   getattr(self, "keyboard_frame", None),
+                  getattr(self, "hand_frame", None),
                   getattr(self, "pick_frame", None))
         for frame in frames:
             if frame is not None:
@@ -718,6 +777,7 @@ class DumEApp:
         button_rows = (getattr(self, "cmd_buttons", None),
                        getattr(self, "viz_buttons", None),
                        getattr(self, "keyboard_buttons", None),
+                       getattr(self, "hand_buttons", None),
                        getattr(self, "pick_buttons", None))
         for buttons in button_rows:
             if buttons is not None:
@@ -753,6 +813,14 @@ class DumEApp:
                 buttons.pack(side="left")
             if hasattr(self, "_prepare_keyboard"):
                 self._prepare_keyboard()
+        elif mode == "hand_following":
+            frame = getattr(self, "hand_frame", None)
+            buttons = getattr(self, "hand_buttons", None)
+            if frame is not None:
+                frame.pack(fill="x", pady=(UI_PAD_Y, 0),
+                           before=self.viz_panes)
+            if buttons is not None:
+                buttons.pack(side="left")
         elif mode == "pick_place":
             self.pick_frame.pack(fill="x", pady=(UI_PAD_Y, 0),
                                  before=self.viz_panes)
@@ -770,6 +838,156 @@ class DumEApp:
                     zoom_btn.configure(state="disabled")
             self._enter_pick_mode()
         self._active_mode = mode
+
+    def _start_hand_following(self) -> None:
+        """Start camera capture and begin neutral-hand calibration."""
+        if self.hand_worker is not None:
+            return
+        args = hand_build_parser().parse_args([])
+        args.dry_run = True  # Dum-E publishes to MATLAB, never to hardware state.
+        self.hand_follower = HandFollower(
+            args, baseline=dict(self.state), monitor_external_state=False
+        )
+        self.hand_worker = HandCameraWorker(args)
+        self.hand_worker.start()
+        self.hand_calibration_samples = []
+        self.hand_calibrating = True
+        self.hand_calibration_deadline = (
+            time.perf_counter() + args.calibration_seconds
+        )
+        self.hand_pose_limiter.reset()
+        self.hand_last_published = dict(self.state)
+        self.hand_start_btn.configure(state="disabled")
+        self.hand_pause_btn.configure(state="disabled", text="Pause")
+        self.hand_stop_btn.configure(state="normal")
+        self.hand_status_var.set("Starting camera; hold one relaxed hand in view.")
+        self._schedule_hand_tick(0)
+
+    def _stop_hand_following(self, status: str = "Press Start to open the camera.") -> None:
+        """Stop camera polling and release the capture thread's resources."""
+        job = getattr(self, "hand_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except (tk.TclError, AttributeError):
+                pass
+        self.hand_job = None
+        worker = getattr(self, "hand_worker", None)
+        if worker is not None:
+            worker.stop()
+        self.hand_worker = None
+        self.hand_follower = None
+        self.hand_calibration_samples = []
+        self.hand_calibrating = False
+        self.hand_photo = None
+        preview = getattr(self, "hand_preview_label", None)
+        if preview is not None:
+            preview.configure(image="", text="Camera preview will appear here")
+        for name, state in (("hand_start_btn", "normal"),
+                            ("hand_pause_btn", "disabled"),
+                            ("hand_stop_btn", "disabled")):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.configure(state=state)
+        status_var = getattr(self, "hand_status_var", None)
+        if status_var is not None:
+            status_var.set(status)
+
+    def _toggle_hand_pause(self) -> None:
+        """Pause into hold or resume against the next visible hand."""
+        follower = getattr(self, "hand_follower", None)
+        if follower is None:
+            return
+        follower.toggle_pause()
+        paused = follower.paused
+        self.hand_pause_btn.configure(text="Resume" if paused else "Pause")
+        self.hand_status_var.set(
+            "Paused; current MATLAB pose is held."
+            if paused else "Resume requested; waiting to rebaseline on a visible hand."
+        )
+
+    def _schedule_hand_tick(self, delay_ms: int = 33) -> None:
+        if self.hand_worker is not None and not getattr(self, "_closed", False):
+            self.hand_job = self.root.after(delay_ms, self._hand_tick)
+
+    def _show_hand_preview(self, frame: Any) -> None:
+        """Display a BGR OpenCV frame in the Tk page using an in-memory PNG."""
+        if frame is None or not hasattr(frame, "shape"):
+            return
+        import cv2
+
+        height, width = frame.shape[:2]
+        # Keep preview redraws light while preserving the detector's overlays.
+        stride = max(1, int(max(width / 480.0, height / 360.0)))
+        preview = frame[::stride, ::stride, :3]
+        ok, encoded = cv2.imencode(".png", preview)
+        if not ok:
+            raise RuntimeError("Could not encode the hand camera preview.")
+        photo = tk.PhotoImage(data=base64.b64encode(encoded.tobytes()).decode("ascii"))
+        self.hand_photo = photo
+        self.hand_preview_label.configure(image=photo, text="")
+
+    def _hand_tick(self) -> None:
+        """Consume the newest camera result, update the arm, and publish MATLAB poses."""
+        self.hand_job = None
+        worker = getattr(self, "hand_worker", None)
+        follower = getattr(self, "hand_follower", None)
+        if worker is None or follower is None or self.viz_mode.get() != "hand_following":
+            return
+        update = worker.latest()
+        if update is not None and update.error:
+            self._stop_hand_following(f"Camera error: {update.error}")
+            return
+        feature = None
+        if update is not None:
+            self._show_hand_preview(update.frame)
+            feature = update.feature
+
+        now = time.perf_counter()
+        if self.hand_calibrating:
+            if feature is not None:
+                self.hand_calibration_samples.append(feature)
+            remaining = max(0.0, self.hand_calibration_deadline - now)
+            if now >= self.hand_calibration_deadline:
+                if len(self.hand_calibration_samples) >= 3:
+                    follower.finish_calibration(
+                        self.hand_calibration_samples, baseline=dict(self.state)
+                    )
+                    self.hand_calibration_samples = []
+                    self.hand_calibrating = False
+                    self.hand_pause_btn.configure(state="normal", text="Pause")
+                    self.hand_status_var.set("Calibrated; tracking hand pose for MATLAB.")
+                else:
+                    self.hand_calibration_samples = []
+                    self.hand_calibration_deadline = now + follower.args.calibration_seconds
+                    self.hand_status_var.set(
+                        "No hand visible long enough; keep one hand in view to calibrate."
+                    )
+            else:
+                self.hand_status_var.set(
+                    f"Calibrating relaxed hand: {remaining:.1f}s remaining; "
+                    "keep it visible and steady."
+                )
+        else:
+            pose = follower.step(feature, now)
+            if hand_pose_changed(pose, self.state):
+                self.state = dict(pose)
+                self._draw(state_to_angles(pose), opening=pose["gripper"])
+                self._refresh_pose_labels()
+            if (
+                hand_pose_changed(pose, self.hand_last_published)
+                and self.hand_pose_limiter.should_write(now)
+            ):
+                publish_simulation_pose(pose, source="hand_following")
+                self.hand_last_published = dict(pose)
+            if follower.paused:
+                self.hand_status_var.set("Paused; current MATLAB pose is held.")
+            elif follower.active:
+                hand_name = follower.active_label or "selected hand"
+                self.hand_status_var.set(f"Tracking {hand_name}; publishing to MATLAB.")
+            else:
+                self.hand_status_var.set("Hand not visible; holding the current pose.")
+        self._schedule_hand_tick()
 
     def _redraw_pick_reach(self, mode: str, radius: float) -> None:
         """Rebuild the 3D reach ring when the J3 approach mode changes."""
@@ -1409,6 +1627,7 @@ class DumEApp:
         """Shut down cleanly: drop in-flight work and stop every timer."""
         self.request_token += 1  # ignore any model answer still in flight
         self._closed = True
+        self._stop_hand_following("Dum-E closed.")
         pick_controller = getattr(self, "pick_controller", None)
         pick_job = (getattr(pick_controller, "after_job", None)
                     if pick_controller is not None else None)
