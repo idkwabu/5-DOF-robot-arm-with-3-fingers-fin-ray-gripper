@@ -450,7 +450,7 @@ def fig_pick_place():
                 arrowprops=dict(arrowstyle="->", color="#5B7FA6", lw=1.4))
     ax.text(5.5, 8.5, "Ten-waypoint pick-and-place sequence", ha="center", fontsize=10, weight="bold", color=MPL_ACCENT)
     ax.text(5.5, 4.45, "hover height = max(z_pick, z_drop) + 150 mm = 190 mm for the demo", ha="center", fontsize=7.8, color="#315643")
-    ax.text(5.5, 0.7, "Closure stops at first ball contact; motor dwell 0.2 s; 552 frames ~ 8.8 s without motor mirroring.", ha="center", fontsize=7.6, color="#40546B")
+    ax.text(5.5, 0.7, "Closure stops at first ball contact; GUI sequence targets 5 s with repainting capped near 60 Hz.", ha="center", fontsize=7.6, color="#40546B")
     fig.tight_layout()
     return fig
 
@@ -729,7 +729,7 @@ def build_report() -> None:
     )
     para(
         doc,
-        "Three-second calibration captures neutral wrist/pinch features plus the current arm pose for joint2, gripper_roll and gripper baselines; base and joint1 remain absolute. The default joint2 gain is -1.0, so positive signed palm-normal rotation decreases joint2; roll gain remains +1.0. Hand swaps and returns after the 0.3 s loss grace rebaseline to the current pose. Every output is clamped to JOINT_LIMITS. The GUI applies deadband, EMA and time-based rate limits and publishes changed poses through simulation_bridge.json at 20 Hz without state-file writes. The standalone CLI can atomically write robot_state.json and mind/robot_state.json. Runtime requirements are opencv-python>=4.9 and mediapipe>=1.2.0.",
+        "Three-second calibration captures neutral wrist/pinch features plus the current arm pose for joint2, gripper_roll and gripper baselines; base and joint1 remain absolute. The default joint2 gain is -1.0, so positive signed palm-normal rotation decreases joint2; roll gain remains +1.0. Hand swaps and returns after the 0.3 s loss grace rebaseline to the current pose. Every output is clamped to JOINT_LIMITS. The GUI applies deadband, EMA and time-based rate limits, redraws at up to 60 Hz and submits bridge poses through a background latest-pose writer without state-file writes. The standalone CLI can atomically write robot_state.json and mind/robot_state.json. Runtime requirements are opencv-python>=4.9 and mediapipe>=1.2.0.",
     )
 
     # 6
@@ -836,10 +836,10 @@ def build_report() -> None:
         "world_aligned_roll() computes a roll that keeps one finger world-aligned despite tool-axis changes. Because fingers are symmetric, candidate rolls are raw + 360k/n and the controller picks the candidate nearest the current roll. Three-finger symmetry is the default; Dum-E-2finger.py uses two-finger symmetry.",
     )
     h2(doc, "7.2 Timing and state writes")
-    code(doc, "frames = 1 + 10 * dwell_frames + 9 * (frames_per_move - 1)\n\n60 frames/move -> 552 frames ~ 8.8 s (no motor mirror)\n                  652 frames ~ 10.4 s (with motor mirror)")
+    code(doc, "frames = 1 + 10 * dwell_frames + 9 * (frames_per_move - 1)\n\nThe GUI targets a five-second sequence and repaints at up to about 60 Hz.")
     para(
         doc,
-        "build_frames() emits eased samples per move plus dwell frames. The GUI uses shared 16 ms wall-clock pacing; slow redraws skip display frames but still walk crossed frames so all ten waypoint state writes remain ordered. Waypoint frames write mind/robot_state.json; the root robot_state.json is written only when 'Mirror to motors' is enabled. Session events are published to simulation_bridge.json for the MATLAB followers.",
+        "build_frames() emits eased samples per move plus dwell frames. The GUI uses a five-second wall-clock schedule; slow redraws skip displayed samples while all ten waypoint events are still sent in order. Live bridge messages and mirrored state writes use background workers. Waypoint frames write mind/robot_state.json; the root robot_state.json is written only when 'Mirror to motors' is enabled. Session events are published to simulation_bridge.json for the MATLAB followers.",
     )
 
     # 8

@@ -278,7 +278,9 @@ only `Thinking...`.
 | `pick_place_demo/pick_place_calculations.md` | Derivations for the ten poses, both reach annuli, down-wrist limits and roll selection. |
 | `gui/view_limits.py` | Shared origin-anchored zoom, fixed 300 mm world-grid and wall-clock pacing constants for every Tkinter arm simulator. |
 | `gui/view.py` | Shared view-box transitions: base/zoomed limits, mouse-wheel zoom, fit and animation-limit sync. |
-| `gui/animation.py` | Shared wall-clock animation scheduler: absolute ticks, frame skipping after slow redraws and stop/finish state. |
+| `gui/animation.py` | Shared one-second, 60 FPS pose-animation scheduler and stop/finish state. |
+| `gui/blit.py` | Cached-background renderer for live and animated 3D arm poses. |
+| `gui/async_pose.py` | Background latest-pose writer for simulation bridge and pick-place state updates; supports ordered events and timed pose samples. |
 | `gui/widgets.py` | Shared Tk widgets, aligned input/target grids, joint-value panels and lazy Tk/Matplotlib canvas setup used by the desktop apps. |
 | `gui/pose.py` | Shared XYZ-panel solver that turns typed coordinates, J3 mode, roll and grip into IK inputs for both desktop apps. |
 | `gui/robot_arm_gui.py` | Tkinter + Matplotlib control panel for the above. |
@@ -295,8 +297,9 @@ parser, resolver, state files and CLI; `mind/agent.py` and `mind/tools.py` own t
 animation interpolation and 3-D renderer; `movements/pick_place.py` owns the pure sequence;
 `pick_place_demo/pick_place_gui.py` owns the shared pick-place controller; `keyboard_control/` owns continuous
 jogging and its shared Tk glue; `gui/view_limits.py` owns the origin-anchored zoom and shared pacing constants;
-`gui/view.py` owns the view-box transitions; `gui/animation.py` owns the wall-clock frame
-scheduler; `gui/widgets.py` owns the Tk widgets, aligned input/target grids and Matplotlib
+`gui/view.py` owns the view-box transitions; `gui/animation.py` owns the timed frame
+scheduler; `gui/blit.py` owns cached-background arm drawing; `gui/async_pose.py` owns
+nonblocking pose publication; `gui/widgets.py` owns the Tk widgets, aligned input/target grids and Matplotlib
 canvas setup; `gui/pose.py` owns the shared XYZ-panel IK call; `core/state_utils.py` owns both
 directions of the six-key state mapping; `core/state_io.py` owns atomic JSON persistence; and
 `dume_compat.py` owns the legacy adapters.
@@ -989,11 +992,12 @@ vertical posture mandatory: every non-Home pose satisfies
 190 mm height, so far picks hover at 500 mm along the same azimuth and descend
 diagonally to the exact grasp point with the tool still vertical. Geometry
 allows a 636.95 mm down grasp radius for a 40 mm ball; the code uses 625 mm as
-the round limit-checked operating boundary. Runs use the shared 60-frame
-eased interpolation, wall-clock paced at 16 ms: 552 frames (~8.8 s) with
-mirroring off, or 652 frames (~10.4 s) with mirroring on to keep the 0.2 s motor
-settle time. A slow redraw skips display frames rather than stretching the run,
-while all ten waypoint writes are still processed in order. Full derivations are in
+the round limit-checked operating boundary. The planner retains the shared
+60-sample eased interpolation and dwell frames. The GUI's wall-clock sequence
+targets five seconds and repaints at up to about 60 Hz, so a slow redraw can skip
+displayed interpolation samples while all ten waypoint events still reach the
+bridge in order. Live bridge frames and mirrored state writes use background
+latest-value writers to keep disk I/O off the Tk event loop. Full derivations are in
 `pick_place_demo/pick_place_calculations.md`.
 
 The arm also decides its own wrist twist. `world_aligned_roll()` computes, from

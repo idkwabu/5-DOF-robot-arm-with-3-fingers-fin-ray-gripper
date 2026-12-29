@@ -47,7 +47,7 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -115,25 +115,28 @@ from dume_compat import (  # noqa: E402
     CONFIG,
     CartesianPoint,
     JointAngles,
-    RobotConfig,
+    RobotConfig,  # pyright: ignore[reportUnusedImport] - legacy Dum-E.py re-export
     RobotView,
-    _forearm,
+    _forearm,  # pyright: ignore[reportUnusedImport] - legacy Dum-E.py re-export
     animation_limits,
     check_joint_limits,
-    forward_kinematics,
+    forward_kinematics,  # pyright: ignore[reportUnusedImport] - legacy Dum-E.py re-export
     interpolate_joints,
     interpolate_opening,
     inverse_kinematics,
     origin_centered_limits,
-    verify_fk_ik,
+    verify_fk_ik,  # pyright: ignore[reportUnusedImport] - legacy Dum-E.py re-export
     Limits,
 )
 from gui.animation import (  # noqa: E402
+    ANIMATION_DURATION_MS,
     finish as _anim_finish_state,
     prepare as _prepare_animation,
     step as _anim_step_state,
     stop as _anim_stop_state,
 )
+from gui.blit import ArmCanvasBlitter  # noqa: E402
+from gui.async_pose import LatestPosePublisher  # noqa: E402
 from gui.pose import resolve_xyz_pose  # noqa: E402
 from gui.view import (  # noqa: E402
     ensure_view_limits as _ensure_view_limits_state,
@@ -187,7 +190,9 @@ def _write_json(path: Path, data: dict) -> None:
 
 SIM_BRIDGE_FILE = BASE_DIR / "simulation_bridge.json"
 
-def publish_simulation_pose(pose: dict, *, source: str = "gui") -> None:
+def publish_simulation_pose(
+    pose: Mapping[str, Any], *, source: str = "gui"
+) -> None:
     """Best-effort pose publish for MATLAB simulation; never breaks GUI/motors."""
     try:
         from core.simulation_bridge import publish_pose
@@ -359,10 +364,14 @@ class DumEApp:
         self.hand_calibration_samples: list[HandFeatures] = []
         self.hand_calibrating = False
         self.hand_calibration_deadline = 0.0
-        self.hand_pose_limiter = PoseRateLimiter(0.05)
+        self.hand_pose_limiter = PoseRateLimiter(1.0 / 60.0)
         self.hand_last_published = dict(self.state)
+        self.hand_preview_last_at = 0.0
 
         self._build_app(root)
+        self._bridge_pose_writer = LatestPosePublisher(
+            lambda pose: publish_simulation_pose(pose, source="gui_live")
+        )
 
         self._angles: Optional[JointAngles] = state_to_angles(self.state)
         self._opening: float = float(self.state["gripper"])
@@ -682,6 +691,7 @@ class DumEApp:
         )
         _new_toolbar(self.viz_canvas, canvas_frame)
         self.viz_view = RobotView(self.viz_ax, self.cfg)
+        self._viz_blitter = ArmCanvasBlitter(self.root, self.viz_canvas, self.viz_view)
 
         # The pick-place map lives in the side pane, so the mode keeps the one
         # shared 3D canvas instead of opening a second window.
@@ -895,6 +905,7 @@ class DumEApp:
         self.hand_worker.start()
         self.hand_calibration_samples = []
         self.hand_calibrating = True
+        self.hand_preview_last_at = 0.0
         self.hand_calibration_deadline = (
             time.perf_counter() + args.calibration_seconds
         )
@@ -912,6 +923,9 @@ class DumEApp:
     ) -> None:
         """Stop camera polling and release the capture thread's resources."""
         if stop_simulation:
+            writer = getattr(self, "_bridge_pose_writer", None)
+            if writer is not None:
+                writer.flush()
             publish_simulation_stop(self.state, source="hand_following_stop")
         job = getattr(self, "hand_job", None)
         if job is not None:
@@ -954,7 +968,7 @@ class DumEApp:
             if paused else "Resume requested; waiting to rebaseline on a visible hand."
         )
 
-    def _schedule_hand_tick(self, delay_ms: int = 33) -> None:
+    def _schedule_hand_tick(self, delay_ms: int = 16) -> None:
         if self.hand_worker is not None and not getattr(self, "_closed", False):
             self.hand_job = self.root.after(delay_ms, self._hand_tick)
 
@@ -1004,7 +1018,10 @@ class DumEApp:
             return
         feature = None
         if update is not None:
-            self._show_hand_preview(update.frame)
+            preview_now = time.perf_counter()
+            if preview_now - self.hand_preview_last_at >= 0.1:
+                self._show_hand_preview(update.frame)
+                self.hand_preview_last_at = preview_now
             feature = update.feature
 
         now = time.perf_counter()
@@ -1036,13 +1053,19 @@ class DumEApp:
             pose = follower.step(feature, now)
             if hand_pose_changed(pose, self.state):
                 self.state = dict(pose)
-                self._draw(state_to_angles(pose), opening=pose["gripper"])
+                self._draw_live_pose(
+                    state_to_angles(pose), opening=pose["gripper"]
+                )
                 self._refresh_pose_labels()
             if (
                 hand_pose_changed(pose, self.hand_last_published)
                 and self.hand_pose_limiter.should_write(now)
             ):
-                publish_simulation_pose(pose, source="hand_following")
+                writer = getattr(self, "_bridge_pose_writer", None)
+                if writer is None:
+                    publish_simulation_pose(pose, source="hand_following")
+                else:
+                    writer.submit(pose)
                 self.hand_last_published = dict(pose)
             if follower.paused:
                 self.hand_status_var.set("Paused; current MATLAB pose is held.")
@@ -1058,6 +1081,9 @@ class DumEApp:
         view = getattr(self, "viz_view", None)
         if view is None:
             return
+        blitter = getattr(self, "_viz_blitter", None)
+        if blitter is not None:
+            blitter.finish()
         view.clear()
         ax = getattr(self, "viz_ax", None)
         if ax is not None:
@@ -1174,10 +1200,16 @@ class DumEApp:
     def _refresh_keyboard_pose(self) -> None:
         self.state = dict(self.keyboard.pose)
         self._refresh_pose_labels()
-        self._draw(
+        self._draw_live_pose(
             state_to_angles(self.keyboard.pose),
             opening=self.keyboard.pose["gripper"],
         )
+        writer = getattr(self, "_bridge_pose_writer", None)
+        if not self.keyboard_settings.dry_run:
+            if writer is None:
+                publish_simulation_pose(dict(self.keyboard.pose), source="keyboard")
+            else:
+                writer.submit(dict(self.keyboard.pose))
 
     def _prepare_keyboard(self) -> None:
         pose = {joint: float(self.state[joint]) for joint in kc.JOINTS}
@@ -1227,6 +1259,9 @@ class DumEApp:
             self.keyboard_job = None
         self.keyboard_running = False
         self._flush_keyboard_pose()
+        writer = getattr(self, "_bridge_pose_writer", None)
+        if writer is not None:
+            writer.flush()
         held = getattr(self, "keyboard_held", None)
         if held is not None:
             _clear_keys(held, controller)
@@ -1244,9 +1279,10 @@ class DumEApp:
             )
 
     def _schedule_keyboard(self) -> None:
+        poll = min(float(self.keyboard_settings.poll), 1.0 / 60.0)
         self.keyboard_job = _schedule_after(
             self.root, self.keyboard_job, self.keyboard_running,
-            self.keyboard_settings.poll, self._keyboard_tick,
+            poll, self._keyboard_tick,
         )
 
     def _flush_keyboard_pose(self, *, force_publish: bool = False) -> None:
@@ -1269,8 +1305,6 @@ class DumEApp:
             self._keyboard_needs_flush = False
             self._stop_keyboard(message or "Write failed", show_error=True)
             return
-        pose = dict(controller.last_written or controller.pose)
-        publish_simulation_pose(pose, source="keyboard")
         self._keyboard_last_publish = time.perf_counter()
         self._keyboard_needs_flush = False
 
@@ -1551,11 +1585,19 @@ class DumEApp:
         self._draw(angles, opening=opening, target=target)
 
     def _viz_clear(self) -> None:
+        blitter = getattr(self, "_viz_blitter", None)
+        if blitter is not None:
+            blitter.finish()
         self.viz_view.clear()
         self.viz_canvas.draw_idle()
 
     def _draw(self, angles: JointAngles, opening: Optional[float] = None, target=None,
-              fixed_limits=None, grid_span: Optional[float] = None) -> None:
+              fixed_limits=None, grid_span: Optional[float] = None,
+              schedule_draw: bool = True) -> None:
+        if schedule_draw:
+            blitter = getattr(self, "_viz_blitter", None)
+            if blitter is not None:
+                blitter.finish()
         if fixed_limits is None:
             fixed_limits = self._ensure_view_limits(angles, target, opening)
         if grid_span is None:
@@ -1563,9 +1605,28 @@ class DumEApp:
         self.viz_view.draw(
             angles, opening, target, fixed_limits, grid_span
         )
-        self.viz_canvas.draw_idle()
+        if schedule_draw:
+            self.viz_canvas.draw_idle()
         self._angles = angles
         self._opening = self.cfg.gripper_opening if opening is None else opening
+
+    def _draw_live_pose(
+        self, angles: JointAngles, opening: Optional[float] = None, target=None
+    ) -> None:
+        """Redraw a changing pose with the cached 3D background when possible."""
+        blitter = getattr(self, "_viz_blitter", None)
+        self._draw(
+            angles, opening, target,
+            schedule_draw=blitter is None,
+        )
+        if blitter is not None:
+            try:
+                painted = blitter.paint()
+            except Exception:
+                blitter.finish()
+                painted = False
+            if not painted:
+                self.viz_canvas.draw_idle()
 
     # -- animation ----------------------------------------------------
     def _cancel_anim_job(self) -> None:
@@ -1576,17 +1637,14 @@ class DumEApp:
             except tk.TclError:
                 pass
             self._anim_job = None
+        writer = getattr(self, "_bridge_pose_writer", None)
+        if writer is not None:
+            writer.stop_trajectory()
 
     def _start_animation(self, goal: JointAngles, opening: Optional[float],
                          target: Any, from_opening: Optional[float],
                          start: Optional[JointAngles] = None) -> None:
-        """Prepare the frames and start a wall-clock paced animation.
-
-        The timer targets one tick every ``VIZ_ANIM_FRAME_MS``. If a redraw takes
-        longer, the next tick is due immediately and the step below jumps to
-        the right frame; the move still takes the same time and never queues up
-        stale frames.
-        """
+        """Prepare and run the GUI's one-second pose transition."""
         self._cancel_anim_job()
         _prepare_animation(
             self, goal, opening, target, from_opening, start=start,
@@ -1596,6 +1654,24 @@ class DumEApp:
                 frames, openings, point, self.cfg
             ),
         )
+        start_angles = start or self._angles or state_to_angles(self.state)
+        target_opening = (
+            self.cfg.gripper_opening if opening is None else float(opening)
+        )
+        start_opening = (
+            target_opening if from_opening is None else float(from_opening)
+        )
+        bridge_angles = interpolate_joints(
+            start_angles, goal, int(ANIMATION_DURATION_MS) + 1
+        )
+        bridge_openings = interpolate_opening(
+            start_opening, target_opening, len(bridge_angles)
+        )
+        bridge_poses = tuple(
+            pose_from_angles(angles, grip)
+            for angles, grip in zip(bridge_angles, bridge_openings)
+        )
+        self._bridge_pose_writer.animate(bridge_poses, ANIMATION_DURATION_MS)
         self.viz_anim_btn.configure(text="Stop")
         self.viz_plot_btn.configure(state="disabled")
         self._anim_step()
@@ -1641,17 +1717,36 @@ class DumEApp:
                 _write_json(ROOT_STATE_FILE, pose)
             except Exception:
                 pass
-        publish_simulation_pose(pose, source="gui_live")
 
     def _anim_step(self) -> None:
         on_frame = getattr(self, "_publish_live_animation_pose", None)
-        _anim_step_state(self, on_frame=on_frame)
+        blitter = getattr(self, "_viz_blitter", None)
+
+        def draw_frame(angles, opening, target, limits) -> None:
+            self._draw(
+                angles, opening, target, limits,
+                schedule_draw=blitter is None,
+            )
+            if blitter is not None:
+                try:
+                    painted = blitter.paint()
+                except Exception:
+                    blitter.finish()
+                    painted = False
+                if not painted:
+                    self.viz_canvas.draw_idle()
+
+        _anim_step_state(self, draw_frame=draw_frame, on_frame=on_frame)
 
     def _anim_stop(self) -> None:
         _anim_stop_state(self)
 
     def _anim_finish(self) -> None:
         # Persist the final drawn pose so files match where the arm stopped.
+        writer = getattr(self, "_bridge_pose_writer", None)
+        if writer is not None:
+            writer.stop_trajectory()
+            writer.flush()
         try:
             angles = getattr(self, "_angles", None)
             if angles is not None:
@@ -1672,6 +1767,9 @@ class DumEApp:
                     self._refresh_pose_labels()
         except Exception:
             pass
+        blitter = getattr(self, "_viz_blitter", None)
+        if blitter is not None:
+            blitter.finish()
         _anim_finish_state(self, canvas_attr="viz_canvas")
 
     def _goto_viz_angles(self, angles: JointAngles, opening=None, target=None,
@@ -1710,6 +1808,12 @@ class DumEApp:
         if pick_controller is not None:
             pick_controller.after_job = None
             pick_controller.running = False
+            bridge_writer = getattr(pick_controller, "_bridge_writer", None)
+            if bridge_writer is not None:
+                bridge_writer.close()
+            state_writer = getattr(pick_controller, "_state_writer", None)
+            if state_writer is not None:
+                state_writer.close()
         self.keyboard_running = False
         self.keyboard_held.clear()
         if hasattr(self.keyboard, "clear_edges"):
@@ -1720,6 +1824,9 @@ class DumEApp:
             except queue.Empty:
                 break
         self.model_requests.put_nowait(None)
+        writer = getattr(self, "_bridge_pose_writer", None)
+        if writer is not None:
+            writer.close()
         self.root.destroy()
 
 

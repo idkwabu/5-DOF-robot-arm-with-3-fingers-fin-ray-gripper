@@ -13,8 +13,7 @@ MIN_ZOOM_FRACTION = 0.05
 MAX_ZOOM_FRACTION = 20.0
 GRID_STEP_MM = 300.0
 
-# Wall-clock paced animation: extra samples make motion smoother without
-# making the move longer. A slow redraw skips frames instead of stretching it.
+# Animation sample defaults used by other GUI modes such as pick and place.
 VIZ_ANIM_FRAMES = 60
 VIZ_ANIM_FRAME_MS = 16
 

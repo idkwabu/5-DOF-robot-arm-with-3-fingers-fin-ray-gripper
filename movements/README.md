@@ -892,6 +892,11 @@ zoomed box; the base platform and L0 column stay fixed.
   seen landing on it. Pass `from_opening` to ramp the grip instead of holding it.
 - The GUI's **`Animate`** button drives the same interpolation with a tkinter
   timer (`root.after`), so both faces render identical motion.
+- The desktop GUI uses 61 pose samples for a one-second move (60 frame
+  intervals). It blits the moving arm over a cached 3D background. The main
+  `Dum-E.py` host sends a separate 1 ms interpolated pose stream to the
+  simulation bridge from a worker thread, so bridge file writes do not block
+  the redraw loop.
 - Both animations pre-compute `animation_limits(...)` over the whole
   trajectory and pin the 3D axes to that one frame, so the view stays
   rock-steady while the arm moves (the axes never zoom/pan per frame). The

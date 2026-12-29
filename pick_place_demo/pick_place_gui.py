@@ -19,13 +19,15 @@ import uuid
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, cast
 
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle, Rectangle
 
 from movements import pick_place as pp
 from movements import robot_arm as ra
+from core.state_io import PoseRateLimiter, write_json_atomic
+from gui.async_pose import LatestPosePublisher
 from core.state_utils import pose_from_angles
 from gui.view_limits import GRID_STEP_MM
 
@@ -43,7 +45,6 @@ try:
     from core.simulation_bridge import BRIDGE_FILE as SIM_BRIDGE_FILE
     from core.simulation_bridge import PROTOCOL_VERSION as SIM_PROTOCOL_VERSION
     from core.simulation_bridge import publish_message as publish_sim_message
-    from core.state_io import PoseRateLimiter
 except Exception:  # optional dependency for non-sim launch contexts
     SIM_BRIDGE_FILE = PROJECT_ROOT / "simulation_bridge.json"
     SIM_PROTOCOL_VERSION = 1
@@ -59,8 +60,7 @@ ZONES = (pp.DROP_ZONE,)  # Only the green drop tray is a drawn region.
 HOME_OPENING = pp.HOME_OPENING
 RANDOM_INSET_MM = 5.0
 
-# Match main visualization density/easing. Wall-clock pacing keeps animation
-# smooth; waypoint writes happen only on pose frames.
+# Keep the shared 60-pose interpolation; the UI paints at most 60 times/second.
 PICK_PLACE_FRAMES_PER_MOVE = ra.VIZ_ANIM_FRAMES
 FAST_DWELL_FRAMES = 2
 MATLAB_PICK_PLACE_MOVE_S = 0.4
@@ -245,7 +245,7 @@ def make_fk(config: ra.RobotConfig) -> pp.FK:
     return grip_point
 
 
-def publish_sim_event(message: dict[str, Any]) -> None:
+def publish_sim_event(message: Mapping[str, Any]) -> None:
     if publish_sim_message is None:
         return
     try:
@@ -259,7 +259,7 @@ def write_pose_state(pose: dict[str, float], mirror_to_motors: bool) -> dict[str
     """Persist waypoint pose for hardware mirroring (and GUI state)."""
     state = brain.save_pose_state(pose, STATE_FILE)
     if mirror_to_motors:
-        brain._write_json(ROOT_STATE_FILE, state)
+        write_json_atomic(ROOT_STATE_FILE, state)
     return state
 
 
@@ -313,6 +313,7 @@ class PickPlaceController:
         self.run_tick = 0
         self.frames: tuple[pp.Frame, ...] = ()
         self.waypoints: tuple[pp.Waypoint, ...] = ()
+        self._bridge_sequence_plan: list[dict[str, Any]] | None = None
         self.frame_index = 0
         self.spawn_xy: tuple[float, float] | None = None
         self.spawn_point: ra.CartesianPoint | None = None
@@ -325,6 +326,15 @@ class PickPlaceController:
         self.last_bridge_message: dict[str, Any] | None = None
         self._state_write_limiter = PoseRateLimiter(0.05)
         self._last_live_pose: dict[str, float] | None = None
+        self._bridge_writer = (
+            LatestPosePublisher(publish_sim_event)
+            if publish_sim_message is not None else None
+        )
+        self._state_writer = LatestPosePublisher(
+            lambda message: write_pose_state(
+                message["pose"], bool(message["mirror"])
+            )
+        )
         self._blit_bg: Any = None
         self._blit_key: tuple[Any, ...] | None = None
         self._blit_artists: list[Any] = []
@@ -336,6 +346,12 @@ class PickPlaceController:
     def _mirror_enabled(self) -> bool:
         # Default to mirroring when no UI toggle is provided (root Dum-E.py).
         return bool(self.mirror_var.get()) if self.mirror_var is not None else True
+
+    def _queue_state_write(self, pose: dict[str, float]) -> None:
+        self._state_writer.submit({
+            "pose": dict(pose),
+            "mirror": self._mirror_enabled(),
+        })
 
     def _animation_timing(self) -> tuple[int, int]:
         """Pause longer per waypoint when hardware mirroring is enabled."""
@@ -417,24 +433,26 @@ class PickPlaceController:
                 drop_center = waypoint.ball_center
             elif waypoint.ball_phase in (pp.BALL_AT_PICK, pp.BALL_ATTACHED):
                 spawn_center = waypoint.ball_center
-        sequence_plan = []
-        for index, item in enumerate(self.waypoints):
-            center = item.ball_center
-            if center is None:
-                center = (
-                    self.drop_point
-                    if item.ball_phase == pp.BALL_AT_DROP
-                    else self.spawn_point
-                )
-            sequence_plan.append({
-                "index": index,
-                "name": item.name,
-                "pose_deg": pp.pose_from_waypoint(item),
-                "ball_phase": item.ball_phase,
-                "ball_center_mm": [float(center.x), float(center.y), float(center.z)],
-                "move_duration_s": MATLAB_PICK_PLACE_MOVE_S,
-                "hold_duration_s": MATLAB_PICK_PLACE_HOLD_S,
-            })
+        if self._bridge_sequence_plan is None:
+            sequence_plan = []
+            for index, item in enumerate(self.waypoints):
+                center = item.ball_center
+                if center is None:
+                    center = (
+                        self.drop_point
+                        if item.ball_phase == pp.BALL_AT_DROP
+                        else self.spawn_point
+                    )
+                sequence_plan.append({
+                    "index": index,
+                    "name": item.name,
+                    "pose_deg": pp.pose_from_waypoint(item),
+                    "ball_phase": item.ball_phase,
+                    "ball_center_mm": [float(center.x), float(center.y), float(center.z)],
+                    "move_duration_s": MATLAB_PICK_PLACE_MOVE_S,
+                    "hold_duration_s": MATLAB_PICK_PLACE_HOLD_S,
+                })
+            self._bridge_sequence_plan = sequence_plan
         return {
             "protocol_version": SIM_PROTOCOL_VERSION,
             "sequence_id": self.bridge_sequence_id,
@@ -449,7 +467,7 @@ class PickPlaceController:
             "sequence_duration_s": MATLAB_PICK_PLACE_TOTAL_S,
             # The bridge is a latest-value mailbox, so keep the complete plan
             # on each event for sim_dume's dedicated sequence handler.
-            "sequence_plan": sequence_plan,
+            "sequence_plan": self._bridge_sequence_plan,
             "matlab_sequence_duration_s": MATLAB_PICK_PLACE_TOTAL_S,
             "pose_deg": dict(pose),
             "scene": {
@@ -599,9 +617,9 @@ class PickPlaceController:
                 proj = getattr(artist, "do_3d_projection", None)
                 if callable(proj):
                     try:
-                        depth = float(proj())
+                        depth = float(cast(Any, proj()))
                     except TypeError:
-                        depth = float(proj(self.canvas.get_renderer()))
+                        depth = float(cast(Any, proj(self.canvas.get_renderer())))
                 else:
                     depth = 0.0
                 draw_queue.append((float(artist.get_zorder()), -depth, order, artist))
@@ -641,6 +659,7 @@ class PickPlaceController:
 
         self.spawn_xy = (float(pick_xy[0]), float(pick_xy[1]))
         self.waypoints = waypoints
+        self._bridge_sequence_plan = None
         self.spawn_point = ra.CartesianPoint(pick_xy[0], pick_xy[1], self.pick_plane.surface_z + radius)
         self.drop_point = ra.CartesianPoint(drop_xy[0], drop_xy[1], pp.DROP_ZONE.surface_z + radius)
         frames_per_move, dwell_frames = self._animation_timing()
@@ -767,8 +786,17 @@ class PickPlaceController:
         try:
             first = self.frames[0]
             if self.waypoints:
-                msg = self._bridge_message("sequence_started", self.waypoints[0].pose, first, self.waypoints[0])
-                publish_sim_event(msg)
+                first_waypoint = self.waypoints[0]
+                msg = self._bridge_message(
+                    "sequence_started",
+                    pp.pose_from_waypoint(first_waypoint),
+                    first,
+                    first_waypoint,
+                )
+                if self._bridge_writer is None:
+                    publish_sim_event(msg)
+                else:
+                    self._bridge_writer.submit_preserving(msg)
                 self.bridge_event_id = msg["event_id"]
                 self.last_bridge_message = msg
         except Exception:
@@ -798,16 +826,19 @@ class PickPlaceController:
         # Hardware/motor state: throttled to ~20 Hz, but always allow forced writes.
         if force or self._state_write_limiter.should_write():
             try:
-                state = write_pose_state(pose, self._mirror_enabled())
+                self._queue_state_write(pose)
                 if self.on_state_write is not None:
-                    self.on_state_write(state)
+                    self.on_state_write(dict(pose))
             except (ValueError, OSError, RuntimeError) as exc:
                 self.stop(f"State write failed: {exc}")
                 return
         # Simulation bridge: publish every live frame for smooth MATLAB tracking.
         try:
             msg = self._bridge_message("frame", pose, frame, waypoint)
-            publish_sim_event(msg)
+            if self._bridge_writer is None:
+                publish_sim_event(msg)
+            else:
+                self._bridge_writer.submit(msg)
             self.bridge_event_id = msg["event_id"]
             self.last_bridge_message = msg
         except Exception as exc:
@@ -825,9 +856,9 @@ class PickPlaceController:
         pose = dict(frame.pose)
         # Hardware mirroring: waypoint writes are always persisted.
         try:
-            state = write_pose_state(pose, self._mirror_enabled())
+            self._queue_state_write(pose)
             if self.on_state_write is not None:
-                self.on_state_write(state)
+                self.on_state_write(dict(pose))
             self._last_live_pose = dict(pose)
             self._state_write_limiter.reset()
         except (ValueError, OSError, RuntimeError) as exc:
@@ -837,7 +868,10 @@ class PickPlaceController:
         # Simulation bridge waypoint event (for sim_dume.m).
         try:
             msg = self._bridge_message("waypoint", pose, frame, self.waypoints[wi])
-            publish_sim_event(msg)
+            if self._bridge_writer is None:
+                publish_sim_event(msg)
+            else:
+                self._bridge_writer.submit_preserving(msg)
             self.bridge_event_id = msg["event_id"]
             self.last_bridge_message = msg
         except Exception as exc:
@@ -909,9 +943,8 @@ class PickPlaceController:
                 1, self.run_tick - initial_hold_frames
             ) * frame_interval
         delay_ms = max(0.0, (next_at - time.perf_counter()) * 1000.0)
-        # Always yield at least 1 ms so Tk processes idle canvas repaints
-        # (draw_idle) between slow 3D frames instead of starving in after(0).
-        self.after_job = self.root.after(max(1, int(delay_ms)), self.after_fired)
+        # Cap playback repaint calls near 60 Hz and give Tk time for idle work.
+        self.after_job = self.root.after(max(16, int(delay_ms)), self.after_fired)
 
     def after_fired(self) -> None:
         self.after_job = None
@@ -926,9 +959,9 @@ class PickPlaceController:
                 last = self.frames[min(max(self.frame_index - 1, 0), len(self.frames) - 1)]
                 pose = self._pose_for_frame(last)
                 if self._last_live_pose != pose:
-                    state = write_pose_state(pose, self._mirror_enabled())
+                    self._queue_state_write(pose)
                     if self.on_state_write is not None:
-                        self.on_state_write(state)
+                        self.on_state_write(dict(pose))
                     self._last_live_pose = dict(pose)
                 if publish_sim_message is not None:
                     phase, center = self._current_phase()
@@ -941,7 +974,10 @@ class PickPlaceController:
                         ball_center=center,
                     )
                     msg = self._bridge_message("frame", pose, last, waypoint)
-                    publish_sim_event(msg)
+                    if self._bridge_writer is None:
+                        publish_sim_event(msg)
+                    else:
+                        self._bridge_writer.submit_preserving(msg)
                     self.bridge_event_id = msg["event_id"]
                     self.last_bridge_message = msg
             except Exception as exc:
@@ -955,12 +991,16 @@ class PickPlaceController:
                     event_type=("sequence_completed" if message.startswith("Sequence complete") else "sequence_stopped"),
                     timestamp_unix=time.time(),
                 )
-                publish_sim_event(terminal)
+                if self._bridge_writer is None:
+                    publish_sim_event(terminal)
+                else:
+                    self._bridge_writer.submit_preserving(terminal)
                 self.last_bridge_message = terminal
             except Exception as exc:
                 bridge_error = exc
 
         self.running = False
+        self._state_writer.flush()
         self.run_started_at = None
         self.run_tick = 0
         self._end_blit()
@@ -986,3 +1026,6 @@ class PickPlaceController:
 
     def close(self) -> None:
         self.stop("Closed.")
+        if self._bridge_writer is not None:
+            self._bridge_writer.close()
+        self._state_writer.close()

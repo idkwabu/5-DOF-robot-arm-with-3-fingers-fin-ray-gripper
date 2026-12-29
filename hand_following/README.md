@@ -30,10 +30,11 @@ is running:
 - the resulting six joint values are clamped to `core/robot_contract.py`
   `JOINT_LIMITS` and smoothed before output.
 
-The desktop GUI's Hand following page updates its shared 3D view and publishes
-changed poses to `simulation_bridge.json` at 20 Hz for `sim_dume.m`. It does not
-write either robot state file. The standalone CLI retains the state-file output
-described below, including the mirrored `mind/robot_state.json` file.
+The desktop GUI's Hand following page updates the shared 3D view at up to 60 Hz
+and sends changed poses to `simulation_bridge.json` through a background
+latest-pose writer. It does not write either robot state file. Preview resizing
+and PNG encoding are limited to 10 Hz. The standalone CLI retains the state-file
+output described below, including the mirrored `mind/robot_state.json` file.
 
 You do not need to hold a pose still to issue a command. Moving your palm
 left/right, up/down, bending and rolling your wrist, and pinching your thumb and

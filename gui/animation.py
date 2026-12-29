@@ -1,17 +1,16 @@
-"""Shared wall-clock animation state machine for the Tk arm windows.
-
-The frame scheduler is identical in the main host and the movement GUI: it
-targets absolute 16 ms ticks and skips frames after a slow redraw so the move
-keeps its wall-clock duration.  The app classes keep their original method
-names as thin wrappers because tests call them directly.
-"""
+"""Shared one-second animation state machine for the Tk arm windows."""
 from __future__ import annotations
 
 import time
 import tkinter as tk
 from typing import Any, Callable, Optional
 
-from gui.view_limits import VIZ_ANIM_FRAME_MS, origin_centered_limits, zoom_limits
+from gui.view_limits import origin_centered_limits, zoom_limits
+
+ANIMATION_DURATION_MS = 1000.0
+ANIMATION_FPS = 60
+# Include both the start and end samples for the configured frame interval.
+ANIMATION_FRAMES = round(ANIMATION_DURATION_MS * ANIMATION_FPS / 1000.0) + 1
 
 
 def prepare(
@@ -36,7 +35,7 @@ def prepare(
         or getattr(owner, "_angles", None)
         or goal
     )
-    owner._anim_frames = interpolate_joints(start_angles, goal)
+    owner._anim_frames = interpolate_joints(start_angles, goal, ANIMATION_FRAMES)
     owner._anim_openings = interpolate_opening(
         from_opening, target_opening, len(owner._anim_frames)
     )
@@ -58,20 +57,20 @@ def prepare(
 def step(
     owner: Any,
     *,
-    frame_ms: float = VIZ_ANIM_FRAME_MS,
     draw_frame: Optional[Callable[[Any, Optional[float], Any, Any], None]] = None,
     on_frame: Optional[Callable[[Any, Optional[float], int], None]] = None,
 ) -> None:
-    """Draw the frame due now and schedule the next absolute tick."""
+    """Draw the next interpolated frame and yield to Tk before continuing."""
     if not owner._anim_frames or owner._anim_stop_requested:
         owner._anim_finish()
         return
     frame_count = len(owner._anim_frames)
-    duration_ms = (frame_count - 1) * frame_ms
-    now = time.perf_counter()
-    elapsed_ms = (now - owner._anim_start) * 1000.0
-    progress = min(1.0, elapsed_ms / duration_ms) if duration_ms > 0 else 1.0
+    elapsed_ms = (time.perf_counter() - owner._anim_start) * 1000.0
+    progress = min(1.0, max(0.0, elapsed_ms / ANIMATION_DURATION_MS))
     index = min(int(progress * (frame_count - 1)), frame_count - 1)
+    # Preserve the first frame on the initial immediate callback.
+    if owner._anim_idx == 0:
+        index = 0
     owner._anim_idx = index + 1
     if draw_frame is None:
         owner._draw(
@@ -92,10 +91,12 @@ def step(
         owner._anim_finish()
         return
 
-    # Aim at the next absolute tick, not "N ms after this draw finished".
-    owner._anim_tick = max(owner._anim_tick, index + 1)
-    next_at = owner._anim_start + owner._anim_tick * frame_ms / 1000.0
-    delay_ms = max(0.0, (next_at - time.perf_counter()) * 1000.0)
+    # Target the configured duration while giving Tk time to paint between updates.
+    owner._anim_tick = index + 1
+    next_at = owner._anim_start + owner._anim_tick * (
+        ANIMATION_DURATION_MS / (frame_count - 1)
+    ) / 1000.0
+    delay_ms = max(1, int((next_at - time.perf_counter()) * 1000.0))
     if owner._anim_stop_requested:
         return
     try:

@@ -44,6 +44,7 @@ from gui.animation import (  # noqa: E402
     step as _anim_step_state,
     stop as _anim_stop_state,
 )
+from gui.blit import ArmCanvasBlitter  # noqa: E402
 from gui.pose import resolve_xyz_pose  # noqa: E402
 from gui.view import (  # noqa: E402
     ensure_view_limits as _ensure_view_limits_state,
@@ -98,8 +99,7 @@ except Exception as exc:  # pragma: no cover - environment dependent
 
 DEFAULT_CFG = ra.RobotConfig()
 
-# Wall-clock paced animation. More samples make the motion smoother without
-# making it slower: a slow redraw skips frames instead of stretching the move.
+# Shared view and pick/place animation defaults.
 VIZ_ANIM_FRAMES = ra.VIZ_ANIM_FRAMES
 VIZ_ANIM_FRAME_MS = ra.VIZ_ANIM_FRAME_MS
 JOINT3_CHOICES = ("auto", "down") + tuple(str(v) for v in range(-60, 151, 5))
@@ -545,6 +545,7 @@ class RobotArmApp:
                                      bottom=0.03, top=0.97)
         self.viz_view = ra.RobotView(self.viz_ax, self.cfg)
         self.canvas = FigureCanvasTkAgg(self.viz_fig, master=container)
+        self._viz_blitter = ArmCanvasBlitter(self.root, self.canvas, self.viz_view)
         canvas_widget = self.canvas.get_tk_widget()
         canvas_widget.pack(fill="both", expand=True)
         canvas_widget.bind("<MouseWheel>", self._on_mouse_wheel)
@@ -663,7 +664,7 @@ class RobotArmApp:
         self.canvas.draw_idle()
 
     def _draw(self, angles: ra.JointAngles, target=None, opening=None,
-              fixed_limits=None) -> None:
+              fixed_limits=None, schedule_draw: bool = True) -> None:
         if fixed_limits is None:
             fixed_limits = self._ensure_view_limits(angles, target, opening)
         grid_span = self._grid_span()
@@ -675,7 +676,8 @@ class RobotArmApp:
                 self.viz_ax, angles, self.cfg, target, opening,
                 fixed_limits=fixed_limits, grid_span=grid_span,
             )
-        self.canvas.draw_idle()
+        if schedule_draw:
+            self.canvas.draw_idle()
         self._current_angles = angles
         self._current_target = target
         self._current_opening = opening
@@ -759,11 +761,25 @@ class RobotArmApp:
                 pass
 
     def _anim_step(self) -> None:
+        blitter = getattr(self, "_viz_blitter", None)
+
+        def draw_frame(angles, opening, target, limits) -> None:
+            self._draw(
+                angles, target, opening, limits,
+                schedule_draw=blitter is None,
+            )
+            if blitter is not None:
+                try:
+                    painted = blitter.paint()
+                except Exception:
+                    blitter.finish()
+                    painted = False
+                if not painted:
+                    self.canvas.draw_idle()
+
         _anim_step_state(
             self,
-            draw_frame=lambda angles, opening, target, limits: self._draw(
-                angles, target, opening, limits
-            ),
+            draw_frame=draw_frame,
             on_frame=self._publish_live_animation_pose,
         )
 
@@ -778,6 +794,9 @@ class RobotArmApp:
                               publish_live=True, publish_bridge=True)
         except Exception:
             pass
+        blitter = getattr(self, "_viz_blitter", None)
+        if blitter is not None:
+            blitter.finish()
         _anim_finish_state(self, canvas_attr="canvas")
 
     def _goto_viz_angles(self, angles: ra.JointAngles, opening=None, target=None) -> None:

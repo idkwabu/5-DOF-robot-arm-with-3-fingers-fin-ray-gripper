@@ -145,9 +145,12 @@ Important methods:
 - `stop()` / `finish()` / `close()` — shared teardown with optional `after`
   cancellation.
 
-`_animation_timing()` uses `ra.VIZ_ANIM_FRAMES` with the shared 16 ms cadence.
-Simulation-only runs use a short two-frame dwell; mirrored runs keep the longer
-motor settle time.
+`_animation_timing()` uses `ra.VIZ_ANIM_FRAMES` and the existing two-frame or
+motor-settle dwell. The five-second sequence clock is wall-clock paced, while
+Tk repaints at most about 60 times per second; slow frames can skip displayed
+interpolation samples without skipping waypoint events. Live bridge messages
+and mirrored state writes run on background workers. Live samples may coalesce,
+while sequence and waypoint events keep their order.
 
 For the root `sim_dume.m` MATLAB follower, every bridge event includes the full
 ten-waypoint plan. MATLAB advances the plan on wall-clock time in five seconds,

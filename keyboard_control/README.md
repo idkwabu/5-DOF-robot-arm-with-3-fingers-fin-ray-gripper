@@ -109,8 +109,10 @@ map, and the state writer; there is no second window and no duplicate controller
 
 - Reads the current pose from `robot_state.json` at startup, then `mind/robot_state.json`,
   then built-in defaults. Starting control never snaps to a preset.
-- Jogs at a fixed velocity while a key is held and writes at 20 Hz by default. The CLI
-  reads global key state; the GUI reads only keys held while its window has focus.
+- Jogs at a fixed velocity while a key is held. The CLI writes at 20 Hz by
+  default; the main GUI polls and redraws at up to 60 Hz, with bridge updates
+  sent through a background latest-pose writer. The CLI reads global key state;
+  the GUI reads only keys held while its window has focus.
 - Every value is clamped to the shared limits in `core/robot_contract.py`. The gripper uses the
   normalized `0..1` closure (`0` open, `1` closed); legacy `0..100` opening percentages are
   inverted on read.

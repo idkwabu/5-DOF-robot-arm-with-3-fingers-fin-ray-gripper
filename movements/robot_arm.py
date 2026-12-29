@@ -401,7 +401,17 @@ def _load_cad_finger_meshes() -> tuple[_CadFingerMesh, ...]:
         mesh = link.find("visual/geometry/mesh")
         if mesh is None:
             raise ValueError(f"CAD finger {index} has no visual mesh.")
-        mesh_path = model_dir / mesh.get("filename", "")
+        mesh_filename = mesh.get("filename")
+        if not mesh_filename:
+            raise ValueError(f"CAD finger {index} mesh has no filename.")
+        visual = link.find("visual")
+        if visual is None:
+            raise ValueError(f"CAD finger {index} has no visual element.")
+        axis_element = joint.find("axis")
+        axis_xyz = axis_element.get("xyz") if axis_element is not None else None
+        if not axis_xyz:
+            raise ValueError(f"CAD finger {index} pivot has no axis xyz value.")
+        mesh_path = model_dir / mesh_filename
         data = mesh_path.read_bytes()
         if len(data) < 84:
             raise ValueError(f"CAD finger mesh is not a binary STL: {mesh_path}")
@@ -412,9 +422,9 @@ def _load_cad_finger_meshes() -> tuple[_CadFingerMesh, ...]:
             data, dtype=facet_dtype, count=facet_count, offset=84
         )
         scale = np.fromstring(mesh.get("scale", "1 1 1"), sep=" ")
-        visual_xyz, visual_rpy = _origin_xyz_rpy(link.find("visual"))
+        visual_xyz, visual_rpy = _origin_xyz_rpy(visual)
         joint_xyz, joint_rpy = _origin_xyz_rpy(joint)
-        axis = np.fromstring(joint.find("axis").get("xyz"), sep=" ")
+        axis = np.fromstring(axis_xyz, sep=" ")
         axis /= np.linalg.norm(axis)
         triangles = facets["vertices"].astype(float) * scale
         triangles = (
@@ -1123,7 +1133,7 @@ def _ik_rad(
         _check_finite(v, name)
 
     l1n = config.l1
-    spread, _, l_g, _ = _gripper_pose_params(config, opening)
+    _, _, l_g, _ = _gripper_pose_params(config, opening)
     phi3 = joint3
     # Effective forearm: L2 + (L3 + l_g) * e^(i*joint3)
     real = config.l2 + (config.l3 + l_g) * math.cos(phi3)
@@ -1231,7 +1241,7 @@ def _ik_stem_world(
         _check_finite(v, name)
 
     stem = math.radians(stem_deg)
-    spread, _, l_g, _ = _gripper_pose_params(config, opening)
+    _, _, l_g, _ = _gripper_pose_params(config, opening)
     tool = config.l3 + l_g  # rigid stem + grip depth, length of the known vector
 
     # Peel the known stem vector off the target: the remaining point is what
@@ -1438,7 +1448,7 @@ def is_reachable(
     ``d = hypot(hypot(x, y), z - L0)`` measured from the joint1 pivot.
     joint3 is the L3 angle relative to L2 (radians).
     """
-    for name, v in (("x", x), ("y", y), ("z", z)):
+    for v in (x, y, z):
         if not math.isfinite(v):
             return False
     r = math.hypot(x, y)
@@ -1606,7 +1616,7 @@ def verify_fk_ik(
             # te' = joint2 + delta, NOT the physical joint2 sign) AND the
             # pose is front-facing (r >= 0); backward-folded poses swap
             # azimuth, so only the position check above applies to those.
-            spread, _, l_g, _ = _gripper_pose_params(config, opening)
+            _, _, l_g, _ = _gripper_pose_params(config, opening)
             phi3 = math.radians(joint3)
             real = config.l2 + (config.l3 + l_g) * math.cos(phi3)
             imag = (config.l3 + l_g) * math.sin(phi3)
@@ -1728,25 +1738,6 @@ def _tube_segment_verts(
     return tuple(quads)
 
 
-def _set_equal_aspect(ax, points) -> None:
-    """Force equal visual scale on all three axes, with symmetric limits."""
-    import numpy as np
-
-    xs = np.array([p.x for p in points])
-    ys = np.array([p.y for p in points])
-    zs = np.array([p.z for p in points])
-    span = max(
-        float(xs.max() - xs.min()),
-        float(ys.max() - ys.min()),
-        float(zs.max() - zs.min()),
-        1.0,
-    )
-    mid_x, mid_y, mid_z = (xs.max() + xs.min()) / 2, (ys.max() + ys.min()) / 2, (zs.max() + zs.min()) / 2
-    ax.set_xlim(mid_x - span, mid_x + span)
-    ax.set_ylim(mid_y - span, mid_y + span)
-    ax.set_zlim(mid_z - span, mid_z + span)
-
-
 def _apply_limits(ax, limits) -> None:
     """Set axis limits and keep one millimetre equal on every axis."""
     ax.set_xlim(*limits[0])
@@ -1802,8 +1793,6 @@ def animation_limits(
     per pose, so a trajectory whose fingers open/close is still enclosed.
     Falls back to a small unit box for an empty trajectory.
     """
-    import numpy as np
-
     poses = list(poses)
     if opening is None or isinstance(opening, (int, float)):
         openings = [opening] * len(poses)
@@ -2216,8 +2205,6 @@ class RobotView:
     def _draw_grid_tick_labels(self, limits, grid_span: float | None = None) -> None:
         """Refresh the numeric grid labels so zoom level is visible."""
         (xlo, xhi), (ylo, yhi), (zlo, zhi) = limits
-        x0 = 0.0 if xlo <= 0.0 <= xhi else xlo
-        y0 = 0.0 if ylo <= 0.0 <= yhi else ylo
         z0 = 0.0 if zlo <= 0.0 <= zhi else zlo
         capacity = len(self._tick_labels["x"])
 
@@ -2393,9 +2380,10 @@ def _new_3d_axes(figsize=(8, 7)):
     """Fresh matplotlib figure + empty 3D axes (lazy-imports matplotlib)."""
     import matplotlib.pyplot as plt
     from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (registers 3d projection)
+    _ = Axes3D  # Keep the 3D projection registered before creating the axes.
 
-    fig = plt.figure(figsize=figsize)
-    return fig, fig.add_subplot(111, projection="3d")
+    figure = plt.figure(figsize=figsize)
+    return figure, figure.add_subplot(111, projection="3d")
 
 
 def plot_robot(
@@ -2407,7 +2395,7 @@ def plot_robot(
     """3D plot of the arm and simulated gripper in its OWN window (blocks)."""
     import matplotlib.pyplot as plt
 
-    fig, ax = _new_3d_axes()
+    _, ax = _new_3d_axes()
     draw_robot(ax, angles, config, target, opening)
     plt.show()
 
@@ -2765,7 +2753,7 @@ def cli(config: RobotConfig = DEFAULT_CONFIG) -> None:
             got = _prompt_ik_target(config, last_angles.gripper_roll)
             if got is None:
                 continue
-            _, joint2_up, _, a = got
+            _, _, _, a = got
             hits = check_joint_limits(
                 a.theta_base, a.joint1, a.joint2, a.joint3, config, a.gripper_roll
             )
@@ -2804,7 +2792,7 @@ def cli(config: RobotConfig = DEFAULT_CONFIG) -> None:
             got = _prompt_ik_target(config, last_angles.gripper_roll)
             if got is None:
                 continue
-            p, joint2_up, opening, a = got
+            p, _, opening, a = got
             print(
                 f"\n  IK result: base={a.theta_base:.3f}, joint1={a.joint1:.3f}, "
                 f"joint2={a.joint2:.3f}, joint3={a.joint3:.3f}, "

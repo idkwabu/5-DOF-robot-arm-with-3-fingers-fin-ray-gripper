@@ -431,19 +431,17 @@ following hold/dwell frames carry `pose=None` and do not write again:
 frames = 1 + 10 * dwell_frames + 9 * (frames_per_move - 1)
 ```
 
-| Run | Frames/move | Dwell/waypoint | Frames | Ideal 16 ms time |
+| `build_frames()` reference | Frames/move | Dwell/waypoint | Frames | Ideal 16 ms time |
 |---|---:|---:|---:|---:|
 | Previous fast setting | 12 | 1 | 110 | ~1.8 s |
 | Previous balanced setting | 24 | 2 | 228 | ~3.6 s |
 | Shared interpolation, mirror off | 60 | 2 | 552 | ~8.8 s |
 | Shared interpolation, mirror on | 60 | 12 | 652 | ~10.4 s |
 
-The controller uses the same wall-clock pacing as the main visualization. It
-computes the due frame from elapsed time and draws only that frame. If a redraw
-takes longer than 16 ms, stale frames are skipped and the next timer targets the
-next absolute tick instead of stacking another full interval. Every skipped
-frame is still walked for its state write, so all ten waypoint writes remain in
-order.
+These totals describe the pure `build_frames()` sequence at a nominal 16 ms
+per frame. The desktop controller uses its own five-second wall-clock schedule
+and repaints at up to about 60 Hz. It draws only the due sample; slow redraws
+can skip displayed interpolation samples while waypoint events remain ordered.
 
 The root `sim_dume.m` follower uses a separate five-second wall-clock schedule:
 each of the ten poses gets a 0.4-second move and a 0.1-second hold. Its bridge
