@@ -10,8 +10,9 @@ the GUI <-> motor-controller path for modes that enable state mirroring.
 from __future__ import annotations
 
 import time
+import threading
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from core.robot_contract import JOINT_LIMITS, normalize_gripper_value
 from core.state_io import write_json_atomic
@@ -32,6 +33,36 @@ PICK_PLACE_EVENT_TYPES = {
 }
 EVENT_TYPES = POSE_EVENT_TYPES | STOP_EVENT_TYPES | PICK_PLACE_EVENT_TYPES
 POSE_KEYS = ("base", "joint1", "joint2", "joint3", "gripper_roll", "gripper")
+
+_listener_lock = threading.Lock()
+_listeners: set[Callable[[Mapping[str, Any]], None]] = set()
+
+
+def subscribe(listener: Callable[[Mapping[str, Any]], None]) -> Callable[[], None]:
+    """Subscribe to successfully published bridge messages.
+
+    Listener failures are isolated from bridge publishing. The returned
+    callback removes this listener and is safe to call more than once.
+    """
+    with _listener_lock:
+        _listeners.add(listener)
+
+    def unsubscribe() -> None:
+        with _listener_lock:
+            _listeners.discard(listener)
+
+    return unsubscribe
+
+
+def _notify_listeners(payload: Mapping[str, Any]) -> None:
+    with _listener_lock:
+        listeners = tuple(_listeners)
+    for listener in listeners:
+        try:
+            listener(payload)
+        except Exception:
+            # Observers must never break simulation or GUI publishing.
+            continue
 
 
 def normalize_pose(pose: Mapping[str, Any]) -> dict[str, float]:
@@ -95,6 +126,7 @@ def publish_message(
         cleanup=True,
         flush=False,
     )
+    _notify_listeners(payload)
     return payload
 
 

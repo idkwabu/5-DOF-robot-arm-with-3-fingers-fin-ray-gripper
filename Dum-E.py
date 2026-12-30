@@ -368,6 +368,11 @@ class DumEApp:
         self.hand_last_published = dict(self.state)
         self.hand_preview_last_at = 0.0
 
+        from graphing.recorder import attach_to_bridge, default_recorder
+
+        self.trajectory_recorder = default_recorder()
+        attach_to_bridge()
+
         self._build_app(root)
         self._bridge_pose_writer = LatestPosePublisher(
             lambda pose: publish_simulation_pose(pose, source="gui_live")
@@ -473,7 +478,7 @@ class DumEApp:
         style.configure("TRadiobutton", font=UI_FONT)
         style.configure("TLabelframe.Label", font=UI_FONT)
 
-        # Mode choices and the active button row share one aligned header strip.
+        # Mode choices and persistent zoom controls share the header strip.
         header = ttk.Frame(tab)
         header.pack(fill="x", pady=(0, UI_PAD_Y))
         self.viz_mode = tk.StringVar(value="command")
@@ -488,10 +493,6 @@ class DumEApp:
             ttk.Radiobutton(radios, text=label, variable=self.viz_mode,
                             value=value, command=self._toggle_mode).pack(
                                 side="left", padx=(0, 10))
-        ttk.Separator(header, orient="vertical").pack(
-            side="left", fill="y", padx=(2, 8))
-        button_host = ttk.Frame(header)
-        button_host.pack(side="right")
         zoom_host = ttk.Frame(header)
         zoom_host.pack(side="right", padx=(0, 8))
         self.zoom_in_btn = ttk.Button(
@@ -507,6 +508,11 @@ class DumEApp:
         self.zoom_fit_btn.pack(side="left", padx=3)
         ttk.Separator(zoom_host, orient="vertical").pack(
             side="left", fill="y", padx=(6, 0))
+
+        # Mode actions get their own full-width row so they cannot crowd the
+        # mode selector or the persistent zoom controls at narrow widths.
+        button_host = ttk.Frame(tab)
+        button_host.pack(fill="x", pady=(0, UI_PAD_Y))
 
         # -- input frames, one per mode
         self.cmd_frame = ttk.LabelFrame(tab, text="Tell Dum-E what to do",
@@ -661,8 +667,15 @@ class DumEApp:
         self.pick_clear_btn.pack(side="left", padx=3)
 
         self.cmd_status = tk.StringVar(value="Ready")
-        ttk.Label(tab, textvariable=self.cmd_status, anchor="w",
-                  font=UI_FONT).pack(fill="x", pady=(2, 0))
+        status_row = ttk.Frame(tab)
+        status_row.pack(fill="x", pady=(2, 0))
+        ttk.Label(status_row, textvariable=self.cmd_status, anchor="w",
+                  font=UI_FONT).pack(side="left", fill="x", expand=True)
+        self.record_btn = ttk.Button(
+            status_row, text="Record", command=self._toggle_recording,
+            padding=(16, 7),
+        )
+        self.record_btn.pack(side="right", padx=(8, 0))
 
         # -- the one canvas, plus the pose and activity side pane
         panes = ttk.Panedwindow(tab, orient="horizontal")
@@ -1145,6 +1158,35 @@ class DumEApp:
         self.cmd_log.insert("end", f"{time.strftime('%H:%M:%S')}  {message}\n")
         self.cmd_log.see("end")
         self.cmd_log.configure(state="disabled")
+
+    def _toggle_recording(self) -> None:
+        """Start a fresh trajectory recording or save the active session."""
+        if not self.trajectory_recorder.recording:
+            self.trajectory_recorder.start(clear=True)
+            self.record_btn.configure(text="Stop")
+            self.cmd_status.set("Recording trajectory...")
+            self._log("Trajectory recording started.")
+            return
+
+        self._save_recording()
+
+    def _save_recording(self) -> None:
+        """Stop and export a recorded session without disturbing GUI controls."""
+        samples = self.trajectory_recorder.stop()
+        self.record_btn.configure(text="Record")
+        try:
+            from graphing.recorder import export_bundle
+
+            bundle = export_bundle(samples)
+        except Exception as exc:
+            message = f"Trajectory recording stopped; save failed: {exc}"
+            self.cmd_status.set("Recording save failed")
+            self._log(message)
+            return
+
+        message = f"Saved trajectory session: {bundle['dir']} ({len(samples)} samples)"
+        self.cmd_status.set("Trajectory saved")
+        self._log(message)
 
     def _on_pick_map_click(self, event) -> None:
         """Forward map clicks to the shared pick-place controller."""
@@ -1792,6 +1834,12 @@ class DumEApp:
         """Shut down cleanly: drop in-flight work and stop every timer."""
         self.request_token += 1  # ignore any model answer still in flight
         self._closed = True
+        if getattr(self, "trajectory_recorder", None) is not None:
+            if self.trajectory_recorder.recording:
+                self._save_recording()
+            from graphing.recorder import detach_from_bridge
+
+            detach_from_bridge()
         self._stop_hand_following("Dum-E closed.")
         pick_controller = getattr(self, "pick_controller", None)
         pick_job = (getattr(pick_controller, "after_job", None)

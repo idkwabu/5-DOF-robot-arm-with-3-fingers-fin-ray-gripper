@@ -479,7 +479,8 @@ class RobotArmApp:
         tab = ttk.Frame(nb, padding=6)
         nb.add(tab, text="Visualization")
 
-        # Mode choices and actions share one strip; the canvas gets the rest.
+        # Keep mode choices and button actions on separate rows so they stay
+        # distinct at the minimum window width.
         header = ttk.Frame(tab)
         header.pack(fill="x")
         self.viz_mode = tk.StringVar(value="angles")
@@ -493,7 +494,9 @@ class RobotArmApp:
             radios, text="XYZ target", variable=self.viz_mode,
             value="target", command=self._toggle_viz,
         ).pack(side="left", padx=(0, 6))
-        buttons = ttk.Frame(header)
+        button_row = ttk.Frame(tab)
+        button_row.pack(fill="x", pady=(4, 0))
+        buttons = ttk.Frame(button_row)
         buttons.pack(side="right")
         ttk.Button(
             buttons, text="Zoom in", command=lambda: self._zoom(ZOOM_IN_FACTOR)
