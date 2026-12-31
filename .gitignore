@@ -3,6 +3,10 @@
 venv/
 env/
 
+# PyInstaller build outputs (large generated binaries)
+build/
+dist/
+
 # Bytecode
 __pycache__/
 *.py[cod]
