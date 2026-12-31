@@ -18,6 +18,7 @@ Ollama uses.
 
 ## Table of contents
 
+- [Run the project](#run-the-project)
 - [Status and limitations](#status-and-limitations)
 - [Quickstart](#quickstart)
 - [Architecture](#architecture)
@@ -31,6 +32,63 @@ Ollama uses.
 - [Verification](#verification)
 - [Known issues](#known-issues)
 - [Further documentation](#further-documentation)
+
+---
+
+## Run the project
+
+### 1. Install the Python environment (Windows)
+
+Install Python **3.13** first. From the repository root, double-click `setup.cmd`,
+or run it in Command Prompt:
+
+```bat
+setup.cmd
+```
+
+The script creates `.venv`, installs the Python packages used by the GUI, hand
+tracking, and motor serial interface, and downloads the Ollama `qwen3:8b` model if
+Ollama is installed. If Ollama is missing, install it from
+[ollama.com/download](https://ollama.com/download), then run `ollama pull qwen3:8b`.
+MATLAB, Simulink, and Simscape are separate MathWorks installations and must be
+installed manually.
+
+### 2. Run the Dum-E GUI
+
+From the repository root, run:
+
+```bat
+.venv\Scripts\python.exe Dum-E.py
+```
+
+The GUI can run its 3D preview and deterministic commands without MATLAB. Commands
+that need the language model also require Ollama to be running; start Ollama and pull
+`qwen3:8b` once as described above. Other launch commands are listed under
+[Entry points](#entry-points).
+
+### 3. Run the live MATLAB/Simulink simulation
+
+Install MATLAB with **Simulink** and **Simscape Multibody**. Then:
+
+1. Start MATLAB and set its Current Folder to this repository's root directory (the
+   folder containing `sim_dume.m` and `Dum-E.py`).
+2. Make sure the Python setup above has completed, so `.venv\Scripts\python.exe`
+   exists in the repository root.
+3. In the MATLAB Command Window, enter:
+
+   ```matlab
+   sim_dume
+   ```
+
+`sim_dume` opens the generated Simscape model and launches `Dum-E.py` for you. Once
+the GUI is open, use its controls as usual; the simulation follows pose updates from
+`simulation_bridge.json`. Keep MATLAB and the GUI open while using the live
+simulation. To stop, use the GUI's Stop control or stop the simulation in Simulink.
+
+If you want to open the GUI yourself, run `Dum-E.py` first and then enter
+`sim_dume(false)` in MATLAB. The `false` tells MATLAB not to launch a second GUI;
+start the simulation after the GUI has published its first pose. MATLAB asset and
+model details are in [MatlabSim/README.md](MatlabSim/README.md).
 
 ---
 
@@ -133,16 +191,21 @@ Requires **Python 3.13** (developed against 3.13.15).
 ```bash
 git clone https://github.com/idkwabu/5-DOF-robot-arm-with-3-fingers-fin-ray-gripper.git
 cd 5-DOF-robot-arm-with-3-fingers-fin-ray-gripper
-
-python -m venv .venv
-# Windows:   .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-
-pip install ollama matplotlib numpy
 ```
 
-Install [Ollama](https://ollama.com), start it (`ollama serve`), and pull the agent
-model once:
+On Windows, run `setup.cmd` as described in [Run the project](#run-the-project).
+For macOS/Linux, create and activate the environment, then install the Python
+dependencies:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install ollama matplotlib numpy opencv-python mediapipe pyserial
+```
+
+Install [Ollama](https://ollama.com), start the Ollama app or run `ollama serve`,
+and pull the agent model once:
 
 ```bash
 ollama pull qwen3:8b
